@@ -18,7 +18,7 @@ enum class EBackroomsEnemyState : uint8
 {
 	Patrol				UMETA(DisplayName = "Patrol"),
 	Investigate			UMETA(DisplayName = "Investigate"),
-	PredictiveSearch	UMETA(DisplayName = "Predictive Search"),
+	InvestigateLastSeen	UMETA(DisplayName = "Investigate Last Seen"),
 	Chase				UMETA(DisplayName = "Chase"),
 	Attack				UMETA(DisplayName = "Attack"),
 	PostKillLoom		UMETA(DisplayName = "Post-Kill Loom")
@@ -43,19 +43,22 @@ public:
 	TObjectPtr<UBehaviorTree> OptionalBehaviorTree = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Patrol", meta = (ClampMin = "200.0"))
-	float PatrolRadius = 1800.0f;
+	float PatrolRadius = 3200.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Patrol", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float HubPatrolChance = 0.40f;
+	float HubPatrolChance = 0.35f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Patrol", meta = (ClampMin = "0.5"))
 	float AcceptanceRadius = 85.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Chase", meta = (ClampMin = "0.5"))
-	float LoseSightGraceSeconds = 1.8f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Investigate", meta = (ClampMin = "1.0"))
+	float SpotInspectionMinSeconds = 2.5f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Chase", meta = (ClampMin = "100.0"))
-	float PredictiveOvershootDistance = 450.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Investigate", meta = (ClampMin = "1.0"))
+	float SpotInspectionMaxSeconds = 3.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Investigate", meta = (ClampMin = "10.0", ClampMax = "120.0"))
+	float SpotInspectionYawAmplitudeDeg = 55.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|AI|Brain", meta = (ClampMin = "0.04"))
 	float BrainUpdateInterval = 0.08f;
@@ -66,7 +69,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Backrooms|AI")
 	bool IsActivelySeeingPlayer() const { return bCurrentlySeesPlayer; }
 
-	// Authoritative 2-point visibility check (head + chest) with 360 deg close-proximity awareness (280 cm).
+	// Authoritative 2-point ECC_Visibility line-of-sight check (eyes -> head +60 Z / chest +10 Z).
+	// Never passes through walls regardless of proximity or stale AIPerception sight age.
 	UFUNCTION(BlueprintPure, Category = "Backrooms|AI")
 	bool CheckDirectLineOfSight(const ACharacter* Player, float& OutDist2D, float& OutAngleDeg) const;
 
@@ -81,7 +85,19 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|AI")
 	void EnterPostKillStand(const FVector& VictimLocation);
 
+	// Freezes/releases the monster completely during Start Menu or Win screen (no patrol, sight, chase, or attack).
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|AI")
+	void SetMenuFrozen(bool bFrozen);
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|AI")
+	bool IsMenuFrozen() const { return bMenuFrozen; }
+
+	// Full runtime diagnostic string (safe in PIE and packaged builds).
+	UFUNCTION(BlueprintPure, Category = "Backrooms|AI")
+	FString BuildDiagnosticSnapshot(const ACharacter* Player) const;
+
 protected:
+	virtual void BeginPlay() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -93,16 +109,15 @@ private:
 	UFUNCTION()
 	void HandleTierEscalated(int32 NewTier, const FMonsterTierConfig& Config);
 
-	UFUNCTION()
-	void HandleSoftZonePing(FVector PingLocation);
-
+	void StartBrainTimerIfNeeded();
 	void UpdateAIBrain();
+	void EnterInvestigateLastSeen(const FVector& StaticLocation, bool bUseChaseSpeed);
+	void BeginSpotInspection();
+	void StepSpotInspection();
 	void ChooseNextPatrolPoint();
-	void BeginPredictiveSearch(const FVector& Origin, const FVector& LastVel);
-	void AdvancePredictiveSearch();
+	FVector ProjectToNavOrSelf(const FVector& WorldLoc) const;
 	void IssueMoveToActorIfNeeded(AActor* Target, float AcceptRadius);
 	void IssueMoveToLocationIfNeeded(const FVector& Goal, float AcceptRadius, bool bForce = false);
-	bool IsValidNavTarget(const FVector& Loc) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAISenseConfig_Sight> SightConfig = nullptr;
@@ -111,24 +126,31 @@ private:
 	TObjectPtr<UAISenseConfig_Hearing> HearingConfig = nullptr;
 
 	TWeakObjectPtr<ABackroomsEnemy> ControlledEnemy;
-	TWeakObjectPtr<AActor> ChasedPlayer;
 	TWeakObjectPtr<AActor> ActiveChaseMoveTarget;
 
 	EBackroomsEnemyState CurrentState = EBackroomsEnemyState::Patrol;
-	FVector LastKnownTargetLocation = FVector::ZeroVector;
-	FVector LastKnownPlayerVelocity = FVector::ZeroVector;
-	FVector InvestigateLocation = FVector::ZeroVector;
+	FVector LastSeenLocation = FVector::ZeroVector;
+	FVector LastHeardLocation = FVector::ZeroVector;
 	FVector CurrentPatrolGoal = FVector::ZeroVector;
 	FVector ActiveLocationMoveGoal = FVector(BIG_NUMBER);
 	FVector PostKillVictimLocation = FVector::ZeroVector;
-	TArray<FVector> PredictiveSearchQueue;
-	bool bPerceptionSeesPlayer = false;
+
 	bool bCurrentlySeesPlayer = false;
-	bool bHasInvestigateGoal = false;
+	bool bMenuFrozen = false;
+	bool bHasLastSeenGoal = false;
+	bool bHasLastHeardGoal = false;
 	bool bHasActivePatrolGoal = false;
-	float TimeSinceLastSight = 0.0f;
-	int32 PatrolLegCounter = 0;
-	double PostRespawnGraceUntilTime = 0.0;
+	bool bInspectingSpot = false;
+	bool bInvestigateUsesChaseSpeed = false;
+
+	float InspectionElapsed = 0.0f;
+	float InspectionDuration = 3.0f;
+	float InspectionBaseYaw = 0.0f;
+
+	float StuckTimerSeconds = 0.0f;
+	double LastStuckWarnTime = -10.0;
+	FVector LastStuckCheckLoc = FVector::ZeroVector;
+	FString LastMoveResultStr = TEXT("None");
 
 	FTimerHandle BrainTimerHandle;
 };

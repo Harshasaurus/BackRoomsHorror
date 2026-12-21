@@ -1,21 +1,18 @@
 #include "BackroomsInteractionHUDWidget.h"
+#include "BackroomsGameManager.h"
+#include "BackroomsUIStyle.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
-#include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
-#include "Components/Spacer.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/World.h"
-#include "Kismet/GameplayStatics.h"
-#include "Kismet/KismetSystemLibrary.h"
-#include "Styling/CoreStyle.h"
 #include "Styling/SlateBrush.h"
 #include "Styling/SlateColor.h"
 #include "Styling/SlateTypes.h"
@@ -36,20 +33,14 @@ namespace BackroomsHUDPalette
 	const FLinearColor SlotEmptyOutline(0.90f, 0.89f, 0.83f, 0.36f);
 	const FLinearColor HealthEmptyOutline(0.65f, 0.20f, 0.20f, 0.40f);
 	const FLinearColor HairlineMuted(0.90f, 0.89f, 0.83f, 0.28f);
-	const FLinearColor DropShadow(0.0f, 0.0f, 0.0f, 0.75f);
+	const FLinearColor DropShadow(0.0f, 0.0f, 0.0f, 0.85f);
 
-	FSlateFontInfo MakeMonoFont(int32 Size, int32 LetterSpacing = 100)
+	FSlateFontInfo MakeMonoFont(int32 Size, int32 LetterSpacing = 50)
 	{
-		FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Mono", Size);
-		if (!Font.HasValidFont())
-		{
-			Font = FCoreStyle::GetDefaultFontStyle("Regular", Size);
-		}
-		Font.LetterSpacing = LetterSpacing;
-		return Font;
+		return BackroomsUIStyle::MakeVCRFont(Size, LetterSpacing);
 	}
 
-	void StyleText(UTextBlock* Text, int32 Size, const FLinearColor& Color, int32 LetterSpacing = 100)
+	void StyleText(UTextBlock* Text, int32 Size, const FLinearColor& Color, int32 LetterSpacing = 50)
 	{
 		if (!Text)
 		{
@@ -57,7 +48,7 @@ namespace BackroomsHUDPalette
 		}
 		Text->SetFont(MakeMonoFont(Size, LetterSpacing));
 		Text->SetColorAndOpacity(FSlateColor(Color));
-		Text->SetShadowOffset(FVector2D(1.0f, 1.0f));
+		Text->SetShadowOffset(FVector2D(2.0f, 2.0f));
 		Text->SetShadowColorAndOpacity(DropShadow);
 	}
 
@@ -515,21 +506,83 @@ void UBackroomsInteractionHUDWidget::BuildDefaultLayout()
 		DotSlot->SetSize(FVector2D(4.0f, 4.0f));
 	}
 
-	// Sleek smoked interaction prompt strip below crosshair
+	// 1990s VCR OSD interaction prompt: inverted [E] square keycap + uppercase action text over 2px baseline rule (zero dark pill/box).
 	InteractionPromptCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("InteractionPromptCard"));
-	InteractionPromptCard->SetBrushColor(PromptCard);
-	InteractionPromptCard->SetPadding(FMargin(10.0f, 5.0f));
+	InteractionPromptCard->SetBrushColor(FLinearColor::Transparent);
+	InteractionPromptCard->SetPadding(FMargin(0.0f));
 	InteractionPromptCard->SetVisibility(ESlateVisibility::Collapsed);
+
+	UVerticalBox* PromptStack = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("PromptStack"));
+	InteractionPromptCard->SetContent(PromptStack);
+
+	UHorizontalBox* PromptRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("PromptRow"));
+	if (UVerticalBoxSlot* PRSlot = PromptStack->AddChildToVerticalBox(PromptRow))
+	{
+		PRSlot->SetHorizontalAlignment(HAlign_Center);
+		PRSlot->SetPadding(FMargin(2.0f, 0.0f, 2.0f, 6.0f));
+	}
+
+	const FLinearColor OSDWhite(0.941f, 0.933f, 0.902f, 1.0f);  // #F0EEE6
+	const FLinearColor OSDBlack(0.039f, 0.039f, 0.031f, 1.0f);  // #0A0A08
+
+	USizeBox* KeycapSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PromptKeycapSize"));
+	KeycapSize->SetWidthOverride(34.0f);
+	KeycapSize->SetHeightOverride(34.0f);
+
+	PromptKeycapBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptKeycapBorder"));
+	FSlateBrush KeycapBrush;
+	KeycapBrush.DrawAs = ESlateBrushDrawType::RoundedBox;
+	KeycapBrush.ImageSize = FVector2D(34.0f, 34.0f);
+	KeycapBrush.TintColor = FSlateColor(OSDWhite);
+	KeycapBrush.OutlineSettings.CornerRadii = FVector4(3.0f, 3.0f, 3.0f, 3.0f);
+	KeycapBrush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
+	KeycapBrush.OutlineSettings.Width = 0.0f;
+	PromptKeycapBorder->SetBrush(KeycapBrush);
+	PromptKeycapBorder->SetBrushColor(FLinearColor::White);
+	PromptKeycapBorder->SetHorizontalAlignment(HAlign_Center);
+	PromptKeycapBorder->SetVerticalAlignment(VAlign_Center);
+
+	PromptKeycapText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("PromptKeycapText"));
+	PromptKeycapText->SetText(FText::FromString(TEXT("E")));
+	PromptKeycapText->SetFont(MakeMonoFont(20, 0));
+	PromptKeycapText->SetColorAndOpacity(FSlateColor(OSDBlack));
+	PromptKeycapText->SetJustification(ETextJustify::Center);
+	PromptKeycapBorder->SetContent(PromptKeycapText);
+	KeycapSize->AddChild(PromptKeycapBorder);
+
+	if (UHorizontalBoxSlot* KSlot = PromptRow->AddChildToHorizontalBox(KeycapSize))
+	{
+		KSlot->SetVerticalAlignment(VAlign_Center);
+		KSlot->SetPadding(FMargin(0.0f, 0.0f, 12.0f, 0.0f));
+	}
+
 	InteractionPromptText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("InteractionPromptText"));
 	InteractionPromptText->SetText(FText::GetEmpty());
-	StyleText(InteractionPromptText, 10, PhosphorWhite, 90);
-	InteractionPromptText->SetJustification(ETextJustify::Center);
-	InteractionPromptCard->SetContent(InteractionPromptText);
+	InteractionPromptText->SetFont(MakeMonoFont(18, 60));
+	InteractionPromptText->SetColorAndOpacity(FSlateColor(OSDWhite));
+	InteractionPromptText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	InteractionPromptText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+	InteractionPromptText->SetJustification(ETextJustify::Left);
+	if (UHorizontalBoxSlot* TSlot = PromptRow->AddChildToHorizontalBox(InteractionPromptText))
+	{
+		TSlot->SetVerticalAlignment(VAlign_Center);
+	}
+
+	USizeBox* LineSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PromptUnderlineSize"));
+	LineSize->SetHeightOverride(2.0f);
+	PromptUnderline = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptUnderline"));
+	PromptUnderline->SetBrushColor(OSDWhite);
+	LineSize->AddChild(PromptUnderline);
+	if (UVerticalBoxSlot* LSlot = PromptStack->AddChildToVerticalBox(LineSize))
+	{
+		LSlot->SetHorizontalAlignment(HAlign_Fill);
+	}
+
 	if (UCanvasPanelSlot* PromptSlot = GameplayRoot->AddChildToCanvas(InteractionPromptCard))
 	{
 		PromptSlot->SetAnchors(FAnchors(0.5f, 0.5f));
 		PromptSlot->SetAlignment(FVector2D(0.5f, 0.0f));
-		PromptSlot->SetPosition(FVector2D(0.0f, 32.0f));
+		PromptSlot->SetPosition(FVector2D(0.0f, 82.0f));
 		PromptSlot->SetAutoSize(true);
 	}
 
@@ -550,7 +603,7 @@ void UBackroomsInteractionHUDWidget::BuildDefaultLayout()
 		ToastSlot->SetAutoSize(true);
 	}
 
-	// 7. Signal Cut / Dead Tape Blackout Overlay (ZOrder 105, below GameOverOverlay at 120)
+	// 7. Signal Cut / Dead Tape Blackout Overlay (ZOrder 105, below Defeat/Win OSD at 120)
 	// Note: UMG scanlines/edge-strips/tear-bars removed in favor of real GPU Post-Process Materials.
 	auto MakeFlatBox = [&](const TCHAR* Name, const FLinearColor& Color, int32 ZOrder, ESlateVisibility Vis) -> UBorder*
 	{
@@ -591,106 +644,6 @@ void UBackroomsInteractionHUDWidget::BuildDefaultLayout()
 	SignalBlackoutText->SetJustification(ETextJustify::Center);
 	SignalBlackoutText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	SignalBlackoutOverlay->SetContent(SignalBlackoutText);
-
-	// 8. C++ Found-Footage Game Over Overlay (ZOrder 120 — ultra-light transparent backing so live VHS/CRT dead-tape stays visible behind it)
-	GameOverOverlay = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("GameOverOverlay"));
-	FSlateBrush GoBgBrush;
-	GoBgBrush.DrawAs = ESlateBrushDrawType::Box;
-	GoBgBrush.SetResourceObject(nullptr);
-	GoBgBrush.TintColor = FSlateColor(FLinearColor(0.01f, 0.01f, 0.01f, 0.12f));
-	GameOverOverlay->SetBrush(GoBgBrush);
-	GameOverOverlay->SetBrushColor(FLinearColor::White);
-	GameOverOverlay->SetVisibility(ESlateVisibility::Collapsed);
-	if (UCanvasPanelSlot* GoSlot = Root->AddChildToCanvas(GameOverOverlay))
-	{
-		GoSlot->SetAutoSize(false);
-		GoSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
-		GoSlot->SetOffsets(FMargin(0.0f));
-		GoSlot->SetZOrder(120);
-	}
-
-	UVerticalBox* GoCenter = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("GameOverCenter"));
-	GameOverOverlay->SetContent(GoCenter);
-	GameOverOverlay->SetHorizontalAlignment(HAlign_Center);
-	GameOverOverlay->SetVerticalAlignment(VAlign_Center);
-
-	UHorizontalBox* GoHeaderRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("GameOverHeaderRow"));
-	if (UVerticalBoxSlot* GHS = GoCenter->AddChildToVerticalBox(GoHeaderRow))
-	{
-		GHS->SetHorizontalAlignment(HAlign_Center);
-		GHS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
-	}
-
-	USizeBox* GoDotSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("GameOverDotSize"));
-	GoDotSize->SetWidthOverride(14.0f);
-	GoDotSize->SetHeightOverride(14.0f);
-	UBorder* GoDot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("GameOverDot"));
-	GoDot->SetBrush(MakeCircleBrush(14.0f, DriedCrimson));
-	GoDot->SetBrushColor(FLinearColor::White);
-	GoDotSize->AddChild(GoDot);
-	if (UHorizontalBoxSlot* GDS = GoHeaderRow->AddChildToHorizontalBox(GoDotSize))
-	{
-		GDS->SetVerticalAlignment(VAlign_Center);
-		GDS->SetPadding(FMargin(0.0f, 0.0f, 14.0f, 0.0f));
-	}
-
-	UTextBlock* GoTitle = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("GameOverTitle"));
-	GoTitle->SetText(FText::FromString(TEXT("SIGNAL LOST")));
-	StyleText(GoTitle, 38, DriedCrimson, 160);
-	GoTitle->SetJustification(ETextJustify::Center);
-	if (UHorizontalBoxSlot* GTS = GoHeaderRow->AddChildToHorizontalBox(GoTitle))
-	{
-		GTS->SetVerticalAlignment(VAlign_Center);
-	}
-
-	UTextBlock* GoSub = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("GameOverSubtitle"));
-	GoSub->SetText(FText::FromString(TEXT("ALL LIVES EXHAUSTED")));
-	StyleText(GoSub, 12, MutedText, 140);
-	GoSub->SetJustification(ETextJustify::Center);
-	if (UVerticalBoxSlot* GSS = GoCenter->AddChildToVerticalBox(GoSub))
-	{
-		GSS->SetHorizontalAlignment(HAlign_Center);
-		GSS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 18.0f));
-	}
-
-	USizeBox* GoLineSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("GameOverDividerSize"));
-	GoLineSize->SetWidthOverride(340.0f);
-	GoLineSize->SetHeightOverride(1.0f);
-	UBorder* GoLine = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("GameOverDivider"));
-	GoLine->SetBrushColor(DriedCrimson);
-	GoLineSize->AddChild(GoLine);
-	if (UVerticalBoxSlot* GLS = GoCenter->AddChildToVerticalBox(GoLineSize))
-	{
-		GLS->SetHorizontalAlignment(HAlign_Center);
-		GLS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 28.0f));
-	}
-
-	auto MakeGoButton = [&](const TCHAR* Name, const TCHAR* Label, const FLinearColor& BgColor, const FLinearColor& TextColor) -> UButton*
-	{
-		USizeBox* BtnSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("%sSize"), Name));
-		BtnSize->SetWidthOverride(220.0f);
-		BtnSize->SetHeightOverride(42.0f);
-		UButton* Btn = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
-		Btn->SetBackgroundColor(BgColor);
-		UTextBlock* Txt = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), *FString::Printf(TEXT("%sLabel"), Name));
-		Txt->SetText(FText::FromString(Label));
-		StyleText(Txt, 11, TextColor, 140);
-		Txt->SetJustification(ETextJustify::Center);
-		Btn->SetContent(Txt);
-		BtnSize->AddChild(Btn);
-		if (UVerticalBoxSlot* BSlot = GoCenter->AddChildToVerticalBox(BtnSize))
-		{
-			BSlot->SetHorizontalAlignment(HAlign_Center);
-			BSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
-		}
-		return Btn;
-	};
-
-	RestartButton = MakeGoButton(TEXT("RestartButton"), TEXT("RESTART"), FLinearColor(0.28f, 0.09f, 0.09f, 0.95f), PhosphorWhite);
-	RestartButton->OnClicked.AddDynamic(this, &UBackroomsInteractionHUDWidget::OnRestartClicked);
-
-	QuitButton = MakeGoButton(TEXT("QuitButton"), TEXT("QUIT"), FLinearColor(0.08f, 0.08f, 0.07f, 0.92f), MutedText);
-	QuitButton->OnClicked.AddDynamic(this, &UBackroomsInteractionHUDWidget::OnQuitClicked);
 }
 
 void UBackroomsInteractionHUDWidget::SetInteractionPrompt(const FText& Prompt)
@@ -716,6 +669,14 @@ void UBackroomsInteractionHUDWidget::SetInteractionPrompt(const FText& Prompt)
 	{
 		InteractionPromptText->SetText(FText::GetEmpty());
 		InteractionPromptText->SetVisibility(ESlateVisibility::Collapsed);
+		if (PromptKeycapBorder)
+		{
+			PromptKeycapBorder->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		if (PromptUnderline)
+		{
+			PromptUnderline->SetVisibility(ESlateVisibility::Collapsed);
+		}
 		if (InteractionPromptCard)
 		{
 			InteractionPromptCard->SetVisibility(ESlateVisibility::Collapsed);
@@ -723,9 +684,28 @@ void UBackroomsInteractionHUDWidget::SetInteractionPrompt(const FText& Prompt)
 		return;
 	}
 
-	FString Upper = Prompt.ToString().ToUpper();
-	// Add clean double-space after [E] keycap when present.
-	Upper.ReplaceInline(TEXT("[E] "), TEXT("[E]  "));
+	FString Upper = Prompt.ToString().ToUpper().TrimStartAndEnd();
+	bool bShowKeycap = false;
+	if (Upper.StartsWith(TEXT("[E]")))
+	{
+		bShowKeycap = true;
+		Upper.RightChopInline(3);
+		Upper = Upper.TrimStart();
+	}
+
+	if (PromptKeycapBorder)
+	{
+		if (UWidget* KeycapParent = PromptKeycapBorder->GetParent())
+		{
+			KeycapParent->SetVisibility(bShowKeycap ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
+		PromptKeycapBorder->SetVisibility(bShowKeycap ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (PromptUnderline)
+	{
+		PromptUnderline->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+
 	InteractionPromptText->SetText(FText::FromString(Upper));
 	InteractionPromptText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	if (InteractionPromptCard)
@@ -795,10 +775,15 @@ void UBackroomsInteractionHUDWidget::ClearToast()
 	}
 }
 
-void UBackroomsInteractionHUDWidget::UpdateObjectiveProgress(int32 PlacedCount, int32 TotalCount, bool bGateOpen)
+void UBackroomsInteractionHUDWidget::UpdateFrameProgress(int32 PlacedCount, uint8 FilledQuadrantMask, int32 TotalCount, bool bGateOpen)
 {
 	using namespace BackroomsHUDPalette;
 
+	const int32 SafeTotal = FMath::Max(1, TotalCount);
+	const bool bAllOpen = bGateOpen || (PlacedCount >= SafeTotal && FilledQuadrantMask == 0x0F);
+
+	// 2x2 HUD grid indices strictly match viewer front-facing corners:
+	// 0 = Top-Left (TL), 1 = Top-Right (TR), 2 = Bottom-Left (BL), 3 = Bottom-Right (BR).
 	for (int32 i = 0; i < FrameSlotOuters.Num() && i < FrameSlotFills.Num(); ++i)
 	{
 		UBorder* Outer = FrameSlotOuters[i];
@@ -807,12 +792,13 @@ void UBackroomsInteractionHUDWidget::UpdateObjectiveProgress(int32 PlacedCount, 
 		{
 			continue;
 		}
-		if (bGateOpen)
+		const bool bSlotFilled = (i < 4) && ((FilledQuadrantMask & static_cast<uint8>(1u << i)) != 0);
+		if (bAllOpen)
 		{
 			Outer->SetBrushColor(PhosphorGreen);
 			Fill->SetBrushColor(PhosphorGreen);
 		}
-		else if (i < PlacedCount)
+		else if (bSlotFilled)
 		{
 			Outer->SetBrushColor(AmberAccent);
 			Fill->SetBrushColor(AmberAccent);
@@ -829,16 +815,26 @@ void UBackroomsInteractionHUDWidget::UpdateObjectiveProgress(int32 PlacedCount, 
 		return;
 	}
 
-	if (bGateOpen)
+	if (bAllOpen)
 	{
 		ObjectiveText->SetText(FText::FromString(TEXT("EXIT GATE OPEN")));
 		ObjectiveText->SetColorAndOpacity(FSlateColor(PhosphorGreen));
 	}
 	else
 	{
-		ObjectiveText->SetText(FText::FromString(FString::Printf(TEXT("FRAME  %d / %d"), PlacedCount, TotalCount)));
+		ObjectiveText->SetText(FText::FromString(FString::Printf(TEXT("FRAME  %d / %d"), PlacedCount, SafeTotal)));
 		ObjectiveText->SetColorAndOpacity(FSlateColor(PhosphorWhite));
 	}
+}
+
+void UBackroomsInteractionHUDWidget::UpdateObjectiveProgress(int32 PlacedCount, int32 TotalCount, bool bGateOpen)
+{
+	uint8 Mask = 0;
+	if (const ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Mask = Manager->GetFilledQuadrantMask();
+	}
+	UpdateFrameProgress(PlacedCount, Mask, TotalCount, bGateOpen);
 }
 
 void UBackroomsInteractionHUDWidget::UpdateStamina(float NormalizedStamina, bool bExhausted, bool bStaminaFrozen)
@@ -984,6 +980,14 @@ void UBackroomsInteractionHUDWidget::SetGameplayHUDVisible(bool bVisible)
 	}
 }
 
+void UBackroomsInteractionHUDWidget::SetCrosshairVisible(bool bVisible)
+{
+	if (CrosshairDot)
+	{
+		CrosshairDot->SetVisibility(bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
 void UBackroomsInteractionHUDWidget::SetSignalBlackout(float Alpha01, const FText& StatusText, float TextOpacity01)
 {
 	if (!SignalBlackoutOverlay)
@@ -1022,56 +1026,6 @@ void UBackroomsInteractionHUDWidget::HideSignalBlackout()
 		SignalBlackoutText->SetText(FText::GetEmpty());
 		SignalBlackoutText->SetVisibility(ESlateVisibility::Collapsed);
 	}
-}
-
-void UBackroomsInteractionHUDWidget::ShowGameOverScreen()
-{
-	SetRecDotOpacity(1.0f);
-	SetGameplayHUDVisible(false);
-	HideSignalBlackout();
-	if (GameOverOverlay)
-	{
-		GameOverOverlay->SetVisibility(ESlateVisibility::Visible);
-	}
-	if (RestartButton)
-	{
-		RestartButton->SetIsEnabled(true);
-	}
-	if (QuitButton)
-	{
-		QuitButton->SetIsEnabled(true);
-	}
-}
-
-void UBackroomsInteractionHUDWidget::HideGameOverScreen()
-{
-	HideSignalBlackout();
-	SetGameplayHUDVisible(true);
-	if (GameOverOverlay)
-	{
-		GameOverOverlay->SetVisibility(ESlateVisibility::Collapsed);
-	}
-}
-
-void UBackroomsInteractionHUDWidget::OnRestartClicked()
-{
-	UGameplayStatics::SetGamePaused(this, false);
-	if (APlayerController* PC = GetOwningPlayer())
-	{
-		PC->bShowMouseCursor = false;
-		FInputModeGameOnly Mode;
-		PC->SetInputMode(Mode);
-	}
-	const FString LevelName = UGameplayStatics::GetCurrentLevelName(this, true);
-	if (!LevelName.IsEmpty())
-	{
-		UGameplayStatics::OpenLevel(this, FName(*LevelName));
-	}
-}
-
-void UBackroomsInteractionHUDWidget::OnQuitClicked()
-{
-	UKismetSystemLibrary::QuitGame(this, GetOwningPlayer(), EQuitPreference::Quit, false);
 }
 
 void UBackroomsInteractionHUDWidget::TriggerDamageFlash(float StartAlpha)

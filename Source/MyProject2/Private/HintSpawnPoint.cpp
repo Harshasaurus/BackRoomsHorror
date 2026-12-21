@@ -18,12 +18,22 @@ void AHintSpawnPoint::BeginPlay()
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
 	{
 		RegisteredSlotIndex = Manager->RegisterHintSpawnPoint(this);
+		Manager->OnRunRandomized.RemoveAll(this);
 		Manager->OnRunRandomized.AddDynamic(this, &AHintSpawnPoint::HandleRunRandomized);
 		if (Manager->IsRunInitialized())
 		{
 			RefreshHintActor();
 		}
 	}
+}
+
+void AHintSpawnPoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Manager->OnRunRandomized.RemoveAll(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void AHintSpawnPoint::HandleRunRandomized()

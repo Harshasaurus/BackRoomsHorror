@@ -1,4 +1,5 @@
 #include "HintActor.h"
+#include "BackroomsUIStyle.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/BoxComponent.h"
@@ -89,7 +90,10 @@ void UHintInspectWidget::BuildDefaultLayout()
 
 	HeaderText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("HeaderText"));
 	HeaderText->SetText(FText::FromString(TEXT("WALL SCRATCHING")));
+	HeaderText->SetFont(BackroomsUIStyle::MakeVCRFont(22, 60));
 	HeaderText->SetColorAndOpacity(FSlateColor(FLinearColor(0.85f, 0.78f, 0.65f, 1.0f)));
+	HeaderText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	HeaderText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
 	HeaderText->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* HS = VBox->AddChildToVerticalBox(HeaderText))
 	{
@@ -99,7 +103,10 @@ void UHintInspectWidget::BuildDefaultLayout()
 
 	CodeText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CodeText"));
 	CodeText->SetText(FText::FromString(TEXT("----")));
+	CodeText->SetFont(BackroomsUIStyle::MakeVCRFont(36, 80));
 	CodeText->SetColorAndOpacity(FSlateColor(FLinearColor(0.92f, 0.86f, 0.76f, 1.0f)));
+	CodeText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	CodeText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
 	CodeText->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* CS = VBox->AddChildToVerticalBox(CodeText))
 	{
@@ -109,7 +116,10 @@ void UHintInspectWidget::BuildDefaultLayout()
 
 	ClueText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ClueText"));
 	ClueText->SetAutoWrapText(true);
+	ClueText->SetFont(BackroomsUIStyle::MakeVCRFont(16, 40));
 	ClueText->SetColorAndOpacity(FSlateColor(FLinearColor(0.68f, 0.62f, 0.52f, 1.0f)));
+	ClueText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	ClueText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
 	ClueText->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* ClS = VBox->AddChildToVerticalBox(ClueText))
 	{
@@ -121,7 +131,10 @@ void UHintInspectWidget::BuildDefaultLayout()
 	CloseBtn->SetBackgroundColor(FLinearColor(0.28f, 0.22f, 0.17f, 1.0f));
 	UTextBlock* CloseLbl = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CloseBtnLabel"));
 	CloseLbl->SetText(FText::FromString(TEXT("CLOSE (ESC)")));
+	CloseLbl->SetFont(BackroomsUIStyle::MakeVCRFont(16, 60));
 	CloseLbl->SetColorAndOpacity(FSlateColor(FLinearColor::White));
+	CloseLbl->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	CloseLbl->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
 	CloseBtn->SetContent(CloseLbl);
 	CloseBtn->OnClicked.AddDynamic(this, &UHintInspectWidget::CloseInspect);
 	if (UVerticalBoxSlot* BS = VBox->AddChildToVerticalBox(CloseBtn))

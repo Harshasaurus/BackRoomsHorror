@@ -1,6 +1,6 @@
 #include "ExitGate.h"
 #include "BackroomsGameManager.h"
-#include "Blueprint/UserWidget.h"
+#include "BackroomsPlayerCharacter.h"
 #include "Components/BoxComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -68,12 +68,14 @@ void AExitGate::BeginPlay()
 
 	if (WinTriggerVolume)
 	{
+		WinTriggerVolume->OnComponentBeginOverlap.RemoveAll(this);
 		WinTriggerVolume->OnComponentBeginOverlap.AddDynamic(this, &AExitGate::HandleWinTriggerOverlap);
 	}
 
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
 	{
 		Manager->RegisterExitGateActor(this);
+		Manager->OnExitGateOpened.RemoveAll(this);
 		Manager->OnExitGateOpened.AddDynamic(this, &AExitGate::HandleExitGateOpened);
 		if (Manager->IsExitGateOpen())
 		{
@@ -87,6 +89,14 @@ void AExitGate::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(GateAnimTimerHandle);
+	}
+	if (WinTriggerVolume)
+	{
+		WinTriggerVolume->OnComponentBeginOverlap.RemoveAll(this);
+	}
+	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Manager->OnExitGateOpened.RemoveAll(this);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -185,15 +195,12 @@ void AExitGate::HandleWinTriggerOverlap(UPrimitiveComponent* /*OverlappedComp*/,
 		Manager->NotifyPlayerEscaped();
 	}
 
-	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+	if (ABackroomsPlayerCharacter* BackroomsPlayer = Cast<ABackroomsPlayerCharacter>(PlayerChar))
 	{
-		if (WinWidgetClass)
-		{
-			if (UUserWidget* WinWidget = CreateWidget<UUserWidget>(PC, WinWidgetClass))
-			{
-				WinWidget->AddToViewport(20);
-			}
-		}
+		BackroomsPlayer->HandlePlayerEscaped();
+	}
+	else if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+	{
 		FInputModeUIOnly Mode;
 		PC->SetInputMode(Mode);
 		PC->bShowMouseCursor = true;
@@ -211,7 +218,7 @@ FText AExitGate::GetInteractionPrompt_Implementation(AActor* /*Interactor*/) con
 {
 	if (bIsOpen)
 	{
-		return FText::FromString(TEXT("EXIT OPEN — Go through the gate!"));
+		return FText::FromString(TEXT("EXIT OPEN - Go through the gate!"));
 	}
 
 	int32 Placed = 0;
@@ -221,7 +228,7 @@ FText AExitGate::GetInteractionPrompt_Implementation(AActor* /*Interactor*/) con
 		Placed = Manager->GetPlacedPieceCount();
 		Total = Manager->GetTotalRequiredPieces();
 	}
-	return FText::FromString(FString::Printf(TEXT("Locked — Fix the Photo Frame (%d/%d pieces)"), Placed, Total));
+	return FText::FromString(FString::Printf(TEXT("Locked - Fix the Photo Frame (%d/%d pieces)"), Placed, Total));
 }
 
 void AExitGate::Interact_Implementation(AActor* /*Interactor*/)

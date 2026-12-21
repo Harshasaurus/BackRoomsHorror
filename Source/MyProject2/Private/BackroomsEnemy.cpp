@@ -64,6 +64,12 @@ void ABackroomsEnemy::ApplyTightMovementTuning()
 		MoveComp->bRequestedMoveUseAcceleration = true;
 		MoveComp->MaxStepHeight = 45.0f;
 		MoveComp->MaxWalkSpeed = BasePatrolSpeed;
+		// Explicitly match RecastNavMesh-Default (40 / 144 / 45) without altering visual mesh scale or capsule height.
+		MoveComp->SetUpdateNavAgentWithOwnersCollisions(false);
+		MoveComp->NavAgentProps.AgentRadius = 40.0f;
+		MoveComp->NavAgentProps.AgentHeight = 144.0f;
+		MoveComp->NavAgentProps.AgentStepHeight = 45.0f;
+		MoveComp->NavAgentProps.bCanWalk = true;
 	}
 }
 
@@ -84,6 +90,8 @@ void ABackroomsEnemy::BeginPlay()
 		{
 			continue;
 		}
+		// Never let the moving monster's components (e.g. legacy GrabCollison / Plane) dirty NavOctree every frame.
+		Comp->SetCanEverAffectNavigation(false);
 		if (Comp->GetName().Contains(TEXT("Grab")))
 		{
 			Comp->SetGenerateOverlapEvents(false);
@@ -103,6 +111,8 @@ void ABackroomsEnemy::BeginPlay()
 
 	if (EscalationComponent)
 	{
+		EscalationComponent->OnTierEscalated.RemoveAll(this);
+		EscalationComponent->OnLOSLungeTriggered.RemoveAll(this);
 		EscalationComponent->OnTierEscalated.AddDynamic(this, &ABackroomsEnemy::HandleTierEscalated);
 		EscalationComponent->OnLOSLungeTriggered.AddDynamic(this, &ABackroomsEnemy::HandleLOSLunge);
 	}
@@ -133,6 +143,11 @@ void ABackroomsEnemy::BeginPlay()
 void ABackroomsEnemy::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ClearLightFlickerAura();
+	if (EscalationComponent)
+	{
+		EscalationComponent->OnTierEscalated.RemoveAll(this);
+		EscalationComponent->OnLOSLungeTriggered.RemoveAll(this);
+	}
 	if (UWorld* World = GetWorld())
 	{
 		FTimerManager& TM = World->GetTimerManager();

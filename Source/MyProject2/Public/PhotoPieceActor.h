@@ -40,6 +40,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|PhotoPiece|Visuals")
 	TObjectPtr<UMaterialInterface> PhotoQuadrantBaseMaterial = nullptr;
 
+	// Per-quadrant torn-paper opacity & rim masks (index 0..3 = Piece1..Piece4).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|PhotoPiece|Visuals")
+	TArray<TObjectPtr<UTexture2D>> TearMaskTextures;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|PhotoPiece|Visuals")
+	TArray<TObjectPtr<UTexture2D>> TearRimTextures;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|PhotoPiece|Audio")
 	TObjectPtr<USoundBase> WhisperSound = nullptr;
 
@@ -55,8 +62,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|PhotoPiece|Visuals")
 	void ApplyQuadrantMaterial();
 
-	// Shared helper: Top-Left=Piece1 (0,0), Top-Right=Piece2 (0.5,0), Bottom-Left=Piece3 (0,0.5), Bottom-Right=Piece4 (0.5,0.5).
+	// Shared helpers for interlocking torn quadrants (0.54 overscan covers shared inner rip curves without clipping).
+	static constexpr float QuadrantUVScale = 0.54f;
 	static FVector2D GetUVOffsetForPiece(EPhotoPieceID InPieceID);
+	static int32 GetQuadrantIndexForPiece(EPhotoPieceID InPieceID);
 
 	// IInteractableInterface
 	virtual void Interact_Implementation(AActor* Interactor) override;

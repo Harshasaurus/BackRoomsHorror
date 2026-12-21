@@ -40,6 +40,14 @@ ALockedCage::ALockedCage()
 	KeypadMesh->SetRelativeLocation(FVector(82.0f, 75.0f, 125.0f));
 	KeypadMesh->SetRelativeScale3D(FVector(0.08f, 0.25f, 0.35f));
 
+	KeypadScreenMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("KeypadScreenMesh"));
+	KeypadScreenMesh->SetupAttachment(KeypadMesh);
+	KeypadScreenMesh->SetRelativeLocation(FVector::ZeroVector);
+	KeypadScreenMesh->SetRelativeRotation(FRotator::ZeroRotator);
+	KeypadScreenMesh->SetRelativeScale3D(FVector::OneVector);
+	KeypadScreenMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	KeypadScreenMesh->SetCastShadow(false);
+
 	PieceSpawnPoint = CreateDefaultSubobject<USceneComponent>(TEXT("PieceSpawnPoint"));
 	PieceSpawnPoint->SetupAttachment(Root);
 	PieceSpawnPoint->SetRelativeLocation(FVector(0.0f, 0.0f, 65.0f));
@@ -104,6 +112,7 @@ void ALockedCage::BeginPlay()
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
 	{
 		Manager->RegisterCageActor(CageID, this);
+		Manager->OnRunRandomized.RemoveAll(this);
 		Manager->OnRunRandomized.AddDynamic(this, &ALockedCage::HandleRunRandomized);
 		if (Manager->IsRunInitialized())
 		{
@@ -117,6 +126,10 @@ void ALockedCage::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(DoorAnimTimerHandle);
+	}
+	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Manager->OnRunRandomized.RemoveAll(this);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -154,13 +167,16 @@ void ALockedCage::SyncWithGameManager()
 
 	if (!LinkedPhotoPiece && PhotoPieceClass && PieceSpawnPoint)
 	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		LinkedPhotoPiece = GetWorld()->SpawnActor<APhotoPieceActor>(
-			PhotoPieceClass,
-			PieceSpawnPoint->GetComponentLocation(),
-			PieceSpawnPoint->GetComponentRotation(),
-			Params);
+		if (UWorld* World = GetWorld())
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			LinkedPhotoPiece = World->SpawnActor<APhotoPieceActor>(
+				PhotoPieceClass,
+				PieceSpawnPoint->GetComponentLocation(),
+				PieceSpawnPoint->GetComponentRotation(),
+				Params);
+		}
 	}
 
 	if (LinkedPhotoPiece)
@@ -181,7 +197,7 @@ FText ALockedCage::GetInteractionPrompt_Implementation(AActor* /*Interactor*/) c
 	{
 		return FText::GetEmpty();
 	}
-	return FText::FromString(FString::Printf(TEXT("[E] Unlock %s"), *CachedDisplayLabel.ToString()));
+	return FText::FromString(TEXT("[E] UNLOCK PADLOCK"));
 }
 
 void ALockedCage::Interact_Implementation(AActor* Interactor)

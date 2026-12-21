@@ -1,6 +1,9 @@
 #include "PhotoFrameHub.h"
 #include "BackroomsGameManager.h"
+#include "BackroomsInteractionHUDWidget.h"
+#include "BackroomsPlayerCharacter.h"
 #include "CarryComponent.h"
+#include "MyProject2.h"
 #include "PhotoPieceActor.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -19,6 +22,9 @@ namespace
 	constexpr float InnerHalfH = 41.61f;
 	constexpr float QuarterW = InnerHalfW * 0.5f;   // 24.19 cm
 	constexpr float QuarterH = InnerHalfH * 0.5f;   // 20.805 cm
+	// Expanded 0.54 UV overscan slots so interlocking rip curves swing smoothly across the center without clipping.
+	constexpr float TornSlotCenterFactor = 0.46f;
+	constexpr float TornSlotScaleFactor = 1.08f;
 	// photo_frame_2's baked inner painting plane sits flat at X=3.836 cm; outer molding reaches X=8.22 cm.
 	constexpr float SlotPlaneX = 5.05f;
 	constexpr float GuidePlaneX = 4.65f;
@@ -65,10 +71,11 @@ APhotoFrameHub::APhotoFrameHub()
 	};
 
 	// When facing the wall from +X toward -X: Left=+Y, Right=-Y, Top=+Z, Bottom=-Z.
-	Slot1Mesh = MakeQuadPlane(TEXT("Slot1Mesh"), FVector(SlotPlaneX, +QuarterW, FrameCenterZ + QuarterH), false, 1.0f);
-	Slot2Mesh = MakeQuadPlane(TEXT("Slot2Mesh"), FVector(SlotPlaneX, -QuarterW, FrameCenterZ + QuarterH), false, 1.0f);
-	Slot3Mesh = MakeQuadPlane(TEXT("Slot3Mesh"), FVector(SlotPlaneX, +QuarterW, FrameCenterZ - QuarterH), false, 1.0f);
-	Slot4Mesh = MakeQuadPlane(TEXT("Slot4Mesh"), FVector(SlotPlaneX, -QuarterW, FrameCenterZ - QuarterH), false, 1.0f);
+	// Tiny X micro-offsets (+0.02 cm) avoid any overlap-strip depth fighting even when masked.
+	Slot1Mesh = MakeQuadPlane(TEXT("Slot1Mesh"), FVector(SlotPlaneX + 0.00f, +InnerHalfW * TornSlotCenterFactor, FrameCenterZ + InnerHalfH * TornSlotCenterFactor), false, TornSlotScaleFactor);
+	Slot2Mesh = MakeQuadPlane(TEXT("Slot2Mesh"), FVector(SlotPlaneX + 0.02f, -InnerHalfW * TornSlotCenterFactor, FrameCenterZ + InnerHalfH * TornSlotCenterFactor), false, TornSlotScaleFactor);
+	Slot3Mesh = MakeQuadPlane(TEXT("Slot3Mesh"), FVector(SlotPlaneX + 0.04f, +InnerHalfW * TornSlotCenterFactor, FrameCenterZ - InnerHalfH * TornSlotCenterFactor), false, TornSlotScaleFactor);
+	Slot4Mesh = MakeQuadPlane(TEXT("Slot4Mesh"), FVector(SlotPlaneX + 0.06f, -InnerHalfW * TornSlotCenterFactor, FrameCenterZ - InnerHalfH * TornSlotCenterFactor), false, TornSlotScaleFactor);
 
 	// Slight margin on guides so thin dark seams visually separate empty 2x2 quadrants.
 	Guide1Mesh = MakeQuadPlane(TEXT("Guide1Mesh"), FVector(GuidePlaneX, +QuarterW, FrameCenterZ + QuarterH), true, 0.94f);
@@ -108,6 +115,14 @@ void APhotoFrameHub::BeginPlay()
 	{
 		Manager->RegisterHubActor(this);
 	}
+
+	UE_LOG(LogBackrooms, Log, TEXT("PhotoFrameHub quadrant->HUD map (viewer front-facing TL=0,TR=1,BL=2,BR=3): P1=%d P2=%d P3=%d P4=%d"),
+		GetHUDQuadrantIndexForPiece(EPhotoPieceID::Piece1),
+		GetHUDQuadrantIndexForPiece(EPhotoPieceID::Piece2),
+		GetHUDQuadrantIndexForPiece(EPhotoPieceID::Piece3),
+		GetHUDQuadrantIndexForPiece(EPhotoPieceID::Piece4));
+
+	PushFrameProgressToHUD();
 }
 
 void APhotoFrameHub::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -155,13 +170,41 @@ void APhotoFrameHub::RefreshSlotMaterials()
 			continue;
 		}
 		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(PhotoQuadrantBaseMaterial, this);
+		if (!MID)
+		{
+			continue;
+		}
 		if (FullPhotoTexture)
 		{
 			MID->SetTextureParameterValue(TEXT("PhotoTexture"), FullPhotoTexture);
 		}
 		const FVector2D Offset = APhotoPieceActor::GetUVOffsetForPiece(ID);
-		MID->SetVectorParameterValue(TEXT("UVScale"), FLinearColor(0.5f, 0.5f, 0.0f, 0.0f));
+		MID->SetVectorParameterValue(TEXT("UVScale"), FLinearColor(APhotoPieceActor::QuadrantUVScale, APhotoPieceActor::QuadrantUVScale, 0.0f, 0.0f));
 		MID->SetVectorParameterValue(TEXT("UVOffset"), FLinearColor(Offset.X, Offset.Y, 0.0f, 0.0f));
+
+		const int32 QIdx = APhotoPieceActor::GetQuadrantIndexForPiece(ID);
+		UTexture2D* TearMask = TearMaskTextures.IsValidIndex(QIdx) ? TearMaskTextures[QIdx].Get() : nullptr;
+		if (!TearMask)
+		{
+			const FString MaskPath = FString::Printf(TEXT("/Game/Assets/Props/PhotoMasks/T_PhotoTearMask_Q%d.T_PhotoTearMask_Q%d"), QIdx, QIdx);
+			TearMask = LoadObject<UTexture2D>(nullptr, *MaskPath);
+		}
+		if (TearMask)
+		{
+			MID->SetTextureParameterValue(TEXT("TearMask"), TearMask);
+		}
+
+		UTexture2D* TearRim = TearRimTextures.IsValidIndex(QIdx) ? TearRimTextures[QIdx].Get() : nullptr;
+		if (!TearRim)
+		{
+			const FString RimPath = FString::Printf(TEXT("/Game/Assets/Props/PhotoMasks/T_PhotoTearRim_Q%d.T_PhotoTearRim_Q%d"), QIdx, QIdx);
+			TearRim = LoadObject<UTexture2D>(nullptr, *RimPath);
+		}
+		if (TearRim)
+		{
+			MID->SetTextureParameterValue(TEXT("TearRimMask"), TearRim);
+		}
+
 		Slot->SetMaterial(0, MID);
 		SlotMIDs.Add(MID);
 	}
@@ -209,7 +252,7 @@ FText APhotoFrameHub::GetInteractionPrompt_Implementation(AActor* Interactor) co
 
 	if (Placed >= Total)
 	{
-		return FText::FromString(TEXT("Photo Frame complete — Exit Gate is OPEN!"));
+		return FText::FromString(TEXT("Photo Frame complete - Exit Gate is OPEN!"));
 	}
 
 	if (const UCarryComponent* Carry = IsValid(Interactor) ? Interactor->FindComponentByClass<UCarryComponent>() : nullptr)
@@ -221,7 +264,7 @@ FText APhotoFrameHub::GetInteractionPrompt_Implementation(AActor* Interactor) co
 		}
 	}
 
-	return FText::FromString(FString::Printf(TEXT("Photo Frame (%d/%d) — Bring a photo piece"), Placed, Total));
+	return FText::FromString(FString::Printf(TEXT("Photo Frame (%d/%d) - Bring a photo piece"), Placed, Total));
 }
 
 void APhotoFrameHub::Interact_Implementation(AActor* Interactor)
@@ -301,6 +344,99 @@ void APhotoFrameHub::StepSnapAnimations()
 	}
 }
 
+int32 APhotoFrameHub::GetHUDQuadrantIndexForPiece(EPhotoPieceID PieceID) const
+{
+	UStaticMeshComponent* TargetSlot = GetSlotMesh(PieceID);
+	if (!TargetSlot)
+	{
+		return INDEX_NONE;
+	}
+
+	// Compute average slot center in world space so mapping stays exact under any frame transform.
+	FVector Center = FVector::ZeroVector;
+	int32 ValidCount = 0;
+	const EPhotoPieceID AllIDs[4] = {
+		EPhotoPieceID::Piece1, EPhotoPieceID::Piece2, EPhotoPieceID::Piece3, EPhotoPieceID::Piece4
+	};
+	for (const EPhotoPieceID ID : AllIDs)
+	{
+		if (const UStaticMeshComponent* Slot = GetSlotMesh(ID))
+		{
+			Center += Slot->GetComponentLocation();
+			++ValidCount;
+		}
+	}
+	if (ValidCount > 0)
+	{
+		Center /= static_cast<float>(ValidCount);
+	}
+
+	// Frame front faces +ActorForward; a player standing in front looks along -ActorForward.
+	// In Unreal's left-handed coords, Cross(Up, -Forward) = viewer's screen-right (-ActorRight).
+	const FVector FrameFront = GetActorForwardVector().GetSafeNormal();
+	const FVector FrameUp = GetActorUpVector().GetSafeNormal();
+	const FVector ViewerRight = FVector::CrossProduct(FrameUp, -FrameFront).GetSafeNormal();
+
+	const FVector Offset = TargetSlot->GetComponentLocation() - Center;
+	const bool bIsRight = (FVector::DotProduct(Offset, ViewerRight) >= 0.0f);
+	const bool bIsTop = (FVector::DotProduct(Offset, FrameUp) >= 0.0f);
+
+	// 0 = Top-Left, 1 = Top-Right, 2 = Bottom-Left, 3 = Bottom-Right.
+	return (bIsTop ? 0 : 2) + (bIsRight ? 1 : 0);
+}
+
+uint8 APhotoFrameHub::GetFilledQuadrantMask() const
+{
+	uint8 Mask = 0;
+	const EPhotoPieceID AllIDs[4] = {
+		EPhotoPieceID::Piece1, EPhotoPieceID::Piece2, EPhotoPieceID::Piece3, EPhotoPieceID::Piece4
+	};
+	for (const EPhotoPieceID ID : AllIDs)
+	{
+		const UStaticMeshComponent* Slot = GetSlotMesh(ID);
+		if (Slot && Slot->IsVisible())
+		{
+			const int32 HUDIdx = GetHUDQuadrantIndexForPiece(ID);
+			if (HUDIdx >= 0 && HUDIdx < 4)
+			{
+				Mask |= static_cast<uint8>(1u << HUDIdx);
+			}
+		}
+	}
+	return Mask;
+}
+
+int32 APhotoFrameHub::GetPlacedQuadrantCount() const
+{
+	const uint8 Mask = GetFilledQuadrantMask();
+	int32 Count = 0;
+	for (int32 Bit = 0; Bit < 4; ++Bit)
+	{
+		if ((Mask & static_cast<uint8>(1u << Bit)) != 0)
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+void APhotoFrameHub::PushFrameProgressToHUD() const
+{
+	const ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this);
+	const int32 Total = Manager ? Manager->GetTotalRequiredPieces() : 4;
+	const bool bGateOpen = Manager ? Manager->IsExitGateOpen() : false;
+	const uint8 Mask = GetFilledQuadrantMask();
+	const int32 Placed = GetPlacedQuadrantCount();
+
+	if (ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
+	{
+		if (UBackroomsInteractionHUDWidget* HUD = Player->GetHUDWidget())
+		{
+			HUD->UpdateFrameProgress(Placed, Mask, Total, bGateOpen);
+		}
+	}
+}
+
 void APhotoFrameHub::FinalizePiecePlacement(EPhotoPieceID PieceID, AActor* HeldActor)
 {
 	if (IsValid(HeldActor))
@@ -316,6 +452,9 @@ void APhotoFrameHub::FinalizePiecePlacement(EPhotoPieceID PieceID, AActor* HeldA
 	{
 		GuideMesh->SetVisibility(false);
 	}
+
+	// Update HUD immediately using exact 4-bit mask after physical slot becomes visible.
+	PushFrameProgressToHUD();
 
 	if (PlacePieceSound)
 	{

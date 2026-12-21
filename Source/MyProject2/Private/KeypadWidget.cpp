@@ -1,12 +1,17 @@
 #include "KeypadWidget.h"
+#include "BackroomsInteractionHUDWidget.h"
+#include "BackroomsPlayerCharacter.h"
+#include "BackroomsUIStyle.h"
 #include "LockedCage.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
+#include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/UniformGridPanel.h"
 #include "Components/UniformGridSlot.h"
@@ -16,8 +21,53 @@
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "Sound/SoundClass.h"
+#include "Styling/SlateBrush.h"
 #include "Styling/SlateColor.h"
+#include "Styling/SlateTypes.h"
 #include "TimerManager.h"
+
+namespace KeypadOSDPalette
+{
+	const FLinearColor PhosphorWhite(0.941f, 0.933f, 0.902f, 1.0f);       // #F0EEE6
+	const FLinearColor InvertedBlack(0.039f, 0.039f, 0.031f, 1.0f);       // #0A0A08
+	const FLinearColor DimOverlay(0.0f, 0.0f, 0.0f, 0.28f);
+	const FLinearColor BracketColor(0.941f, 0.933f, 0.902f, 0.78f);
+	const FLinearColor FooterMuted(0.941f, 0.933f, 0.902f, 0.62f);
+	const FLinearColor ErrorCrimson(0.620f, 0.165f, 0.169f, 1.0f);        // #9E2A2B
+	const FLinearColor SuccessGreen(0.45f, 0.85f, 0.52f, 1.0f);
+	const FLinearColor DropShadow(0.0f, 0.0f, 0.0f, 0.85f);
+
+	FSlateFontInfo MakeMonoFont(int32 Size, int32 LetterSpacing = 50)
+	{
+		return BackroomsUIStyle::MakeVCRFont(Size, LetterSpacing);
+	}
+
+	void ApplyShadow(UTextBlock* Text, bool bEnable)
+	{
+		if (!Text)
+		{
+			return;
+		}
+		Text->SetShadowOffset(bEnable ? FVector2D(2.0f, 2.0f) : FVector2D::ZeroVector);
+		Text->SetShadowColorAndOpacity(bEnable ? DropShadow : FLinearColor::Transparent);
+	}
+
+	FButtonStyle MakeTransparentButtonStyle()
+	{
+		FSlateBrush EmptyBrush;
+		EmptyBrush.DrawAs = ESlateBrushDrawType::NoDrawType;
+		FButtonStyle Style;
+		Style.SetNormal(EmptyBrush);
+		Style.SetHovered(EmptyBrush);
+		Style.SetPressed(EmptyBrush);
+		Style.SetDisabled(EmptyBrush);
+		Style.SetNormalPadding(FMargin(0.0f));
+		Style.SetPressedPadding(FMargin(0.0f));
+		return Style;
+	}
+}
 
 TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<UKeypadWidget>> UKeypadWidget::ActiveKeypadsByWorld;
 
@@ -62,6 +112,13 @@ void UKeypadWidget::NativeConstruct()
 		ActiveKeypadsByWorld.Add(World, this);
 	}
 
+	if (!SFXSoundClass)
+	{
+		SFXSoundClass = LoadObject<USoundClass>(nullptr, TEXT("/Game/Sound/Mix/SC_SFX.SC_SFX"));
+	}
+
+	SetGameplayHUDPromptHidden(true);
+
 	if (APlayerController* PC = GetOwningPlayer())
 	{
 		FInputModeUIOnly Mode;
@@ -71,7 +128,11 @@ void UKeypadWidget::NativeConstruct()
 		PC->bShowMouseCursor = true;
 	}
 
+	HoveredKeyIndex = INDEX_NONE;
+	PressedKeyIndex = INDEX_NONE;
+	bShowingError = false;
 	RefreshDisplay();
+	RefreshButtonHighlights();
 }
 
 void UKeypadWidget::NativeDestruct()
@@ -82,141 +143,250 @@ void UKeypadWidget::NativeDestruct()
 		TM.ClearTimer(CloseDelayTimerHandle);
 		TM.ClearTimer(ErrorFlashTimerHandle);
 		TM.ClearTimer(StaticTickTimerHandle);
+		TM.ClearTimer(PressFlashTimerHandle);
 		ActiveKeypadsByWorld.Remove(World);
 	}
 
+	SetGameplayHUDPromptHidden(false);
 	RestoreGameplayInput();
 	Super::NativeDestruct();
 }
 
+void UKeypadWidget::SetGameplayHUDPromptHidden(bool bHide)
+{
+	if (bHide == bGameplayHUDHiddenByUs)
+	{
+		return;
+	}
+	bGameplayHUDHiddenByUs = bHide;
+
+	if (APlayerController* PC = GetOwningPlayer())
+	{
+		if (ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(PC->GetPawn()))
+		{
+			if (UBackroomsInteractionHUDWidget* HUD = Player->GetHUDWidget())
+			{
+				HUD->SetCrosshairVisible(!bHide);
+				if (bHide)
+				{
+					HUD->SetInteractionPrompt(FText::GetEmpty());
+				}
+			}
+		}
+	}
+}
+
+void UKeypadWidget::PlayUISound(USoundBase* Sound, float Volume)
+{
+	if (!Sound)
+	{
+		return;
+	}
+	if (SFXSoundClass && Sound->SoundClassObject != SFXSoundClass)
+	{
+		Sound->SoundClassObject = SFXSoundClass;
+	}
+	UGameplayStatics::PlaySound2D(this, Sound, Volume, 1.0f, 0.0f, nullptr, nullptr, true);
+}
+
 void UKeypadWidget::BuildDefaultLayout()
 {
+	using namespace KeypadOSDPalette;
+
 	UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("KeypadRoot"));
 	WidgetTree->RootWidget = Root;
 
-	// Subtle dim backdrop
+	// Light fullscreen dim — no blur, no modal card, live CRT/VHS Backrooms stays crisp behind OSD.
 	UBorder* Backdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Backdrop"));
-	Backdrop->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+	Backdrop->SetBrushColor(DimOverlay);
 	if (UCanvasPanelSlot* BgSlot = Root->AddChildToCanvas(Backdrop))
 	{
 		BgSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 		BgSlot->SetOffsets(FMargin(0.0f));
+		BgSlot->SetZOrder(0);
 	}
 
-	// Main keypad panel
-	UBorder* Panel = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("KeypadPanel"));
-	Panel->SetBrushColor(FLinearColor(0.07f, 0.07f, 0.08f, 0.96f));
-	Panel->SetPadding(FMargin(24.0f));
-	if (UCanvasPanelSlot* PanelSlot = Root->AddChildToCanvas(Panel))
+	// 4 outer L-shaped phosphor-white viewfinder corner brackets (42px arms, 2px stroke).
+	auto AddBracketArm = [&](const TCHAR* Name, const FAnchors& Anchor, const FVector2D& Align, const FVector2D& Pos, const FVector2D& Size)
 	{
-		PanelSlot->SetAnchors(FAnchors(0.5f, 0.5f));
-		PanelSlot->SetAlignment(FVector2D(0.5f, 0.5f));
-		PanelSlot->SetSize(FVector2D(340.0f, 460.0f));
-	}
+		UBorder* Arm = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), Name);
+		Arm->SetBrushColor(BracketColor);
+		Arm->SetVisibility(ESlateVisibility::HitTestInvisible);
+		if (UCanvasPanelSlot* S = Root->AddChildToCanvas(Arm))
+		{
+			S->SetAnchors(Anchor);
+			S->SetAlignment(Align);
+			S->SetPosition(Pos);
+			S->SetSize(Size);
+			S->SetZOrder(1);
+		}
+	};
+	constexpr float Inset = 28.0f;
+	constexpr float ArmLen = 42.0f;
+	constexpr float Stroke = 2.0f;
+	AddBracketArm(TEXT("BracketTL_H"), FAnchors(0.0f, 0.0f), FVector2D(0.0f, 0.0f), FVector2D(Inset, Inset), FVector2D(ArmLen, Stroke));
+	AddBracketArm(TEXT("BracketTL_V"), FAnchors(0.0f, 0.0f), FVector2D(0.0f, 0.0f), FVector2D(Inset, Inset), FVector2D(Stroke, ArmLen));
+	AddBracketArm(TEXT("BracketTR_H"), FAnchors(1.0f, 0.0f), FVector2D(1.0f, 0.0f), FVector2D(-Inset, Inset), FVector2D(ArmLen, Stroke));
+	AddBracketArm(TEXT("BracketTR_V"), FAnchors(1.0f, 0.0f), FVector2D(1.0f, 0.0f), FVector2D(-Inset, Inset), FVector2D(Stroke, ArmLen));
+	AddBracketArm(TEXT("BracketBL_H"), FAnchors(0.0f, 1.0f), FVector2D(0.0f, 1.0f), FVector2D(Inset, -Inset), FVector2D(ArmLen, Stroke));
+	AddBracketArm(TEXT("BracketBL_V"), FAnchors(0.0f, 1.0f), FVector2D(0.0f, 1.0f), FVector2D(Inset, -Inset), FVector2D(Stroke, ArmLen));
+	AddBracketArm(TEXT("BracketBR_H"), FAnchors(1.0f, 1.0f), FVector2D(1.0f, 1.0f), FVector2D(-Inset, -Inset), FVector2D(ArmLen, Stroke));
+	AddBracketArm(TEXT("BracketBR_V"), FAnchors(1.0f, 1.0f), FVector2D(1.0f, 1.0f), FVector2D(-Inset, -Inset), FVector2D(Stroke, ArmLen));
 
-	UVerticalBox* VBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("KeypadVBox"));
-	Panel->SetContent(VBox);
-
-	// Title
+	// Top-left VCR header: "LOCK ACCESS"
 	TitleText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleText"));
-	TitleText->SetText(FText::FromString(TEXT("CAGE KEYPAD")));
-	TitleText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.88f, 0.55f, 1.0f)));
-	TitleText->SetJustification(ETextJustify::Center);
-	if (UVerticalBoxSlot* TitleSlot = VBox->AddChildToVerticalBox(TitleText))
+	TitleText->SetText(FText::FromString(TEXT("LOCK ACCESS")));
+	TitleText->SetFont(MakeMonoFont(28, 70));
+	TitleText->SetColorAndOpacity(FSlateColor(PhosphorWhite));
+	ApplyShadow(TitleText, true);
+	TitleText->SetVisibility(ESlateVisibility::HitTestInvisible);
+	if (UCanvasPanelSlot* TitleSlot = Root->AddChildToCanvas(TitleText))
 	{
-		TitleSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
-		TitleSlot->SetHorizontalAlignment(HAlign_Center);
+		TitleSlot->SetAnchors(FAnchors(0.0f, 0.0f));
+		TitleSlot->SetAlignment(FVector2D(0.0f, 0.0f));
+		TitleSlot->SetPosition(FVector2D(66.0f, 54.0f));
+		TitleSlot->SetAutoSize(true);
+		TitleSlot->SetZOrder(2);
 	}
 
-	// Readout box
-	UBorder* ReadoutBg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ReadoutBg"));
-	ReadoutBg->SetBrushColor(FLinearColor(0.02f, 0.03f, 0.02f, 1.0f));
-	ReadoutBg->SetPadding(FMargin(12.0f));
-	if (UVerticalBoxSlot* ReadoutSlot = VBox->AddChildToVerticalBox(ReadoutBg))
+	// Centered borderless column: 4-digit underline readout -> optional status -> 3x4 grid -> ESC CANCEL
+	UVerticalBox* CenterVBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("CenterVBox"));
+	if (UCanvasPanelSlot* CenterSlot = Root->AddChildToCanvas(CenterVBox))
 	{
-		ReadoutSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
+		CenterSlot->SetAnchors(FAnchors(0.5f, 0.5f));
+		CenterSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		CenterSlot->SetPosition(FVector2D(0.0f, 14.0f));
+		CenterSlot->SetAutoSize(true);
+		CenterSlot->SetZOrder(2);
 	}
 
+	DigitSlotsRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("DigitSlotsRow"));
+	if (UVerticalBoxSlot* RowSlot = CenterVBox->AddChildToVerticalBox(DigitSlotsRow))
+	{
+		RowSlot->SetHorizontalAlignment(HAlign_Center);
+		RowSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
+	}
+	RebuildDigitSlots();
+
+	// Hidden fallback CodeDisplayText (kept for BindWidgetOptional compatibility)
 	CodeDisplayText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CodeDisplayText"));
-	CodeDisplayText->SetText(FText::FromString(TEXT("_ _ _ _")));
-	CodeDisplayText->SetColorAndOpacity(FSlateColor(FLinearColor(0.85f, 0.96f, 0.72f, 1.0f)));
-	CodeDisplayText->SetJustification(ETextJustify::Center);
-	ReadoutBg->SetContent(CodeDisplayText);
+	CodeDisplayText->SetVisibility(ESlateVisibility::Collapsed);
+	CenterVBox->AddChildToVerticalBox(CodeDisplayText);
 
-	// Status line
+	// Minimal status line (collapsed during clean idle entry; flashes on error / unlock)
 	StatusText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("StatusText"));
-	StatusText->SetText(FText::FromString(TEXT("ESC / Right-Click to close")));
-	StatusText->SetColorAndOpacity(FSlateColor(FLinearColor(0.70f, 0.70f, 0.72f, 0.9f)));
+	StatusText->SetText(FText::GetEmpty());
+	StatusText->SetFont(MakeMonoFont(13, 140));
+	StatusText->SetColorAndOpacity(FSlateColor(ErrorCrimson));
 	StatusText->SetJustification(ETextJustify::Center);
-	if (UVerticalBoxSlot* StatusSlot = VBox->AddChildToVerticalBox(StatusText))
+	ApplyShadow(StatusText, true);
+	StatusText->SetVisibility(ESlateVisibility::Hidden);
+	if (UVerticalBoxSlot* StatusSlot = CenterVBox->AddChildToVerticalBox(StatusText))
 	{
-		StatusSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
 		StatusSlot->SetHorizontalAlignment(HAlign_Center);
+		StatusSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 26.0f));
 	}
 
-	// 3x4 keypad grid
+	// 3x4 raw typographic grid: 1 2 3 / 4 5 6 / 7 8 9 / CLR 0 OK
 	UUniformGridPanel* Grid = WidgetTree->ConstructWidget<UUniformGridPanel>(UUniformGridPanel::StaticClass(), TEXT("DigitGrid"));
-	Grid->SetSlotPadding(FMargin(4.0f));
-	if (UVerticalBoxSlot* GridSlot = VBox->AddChildToVerticalBox(Grid))
+	Grid->SetSlotPadding(FMargin(14.0f, 6.0f));
+	if (UVerticalBoxSlot* GridSlot = CenterVBox->AddChildToVerticalBox(Grid))
 	{
-		GridSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+		GridSlot->SetHorizontalAlignment(HAlign_Center);
 	}
 
-	auto MakeButton = [this](const FName& Name, const FString& Label, const FLinearColor& Color) -> UButton*
+	KeyVisuals.SetNum(12);
+	const FButtonStyle TransparentStyle = MakeTransparentButtonStyle();
+
+	auto MakeOSDKey = [&](int32 VisualIndex, const TCHAR* Name, const FString& Label) -> UButton*
 	{
+		USizeBox* Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("%s_Size"), Name));
+		Box->SetWidthOverride(92.0f);
+		Box->SetHeightOverride(54.0f);
+
 		UButton* Btn = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
-		Btn->SetBackgroundColor(Color);
-		UTextBlock* Txt = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), *FString::Printf(TEXT("%s_Label"), *Name.ToString()));
+		Btn->SetStyle(TransparentStyle);
+		Btn->SetClickMethod(EButtonClickMethod::DownAndUp);
+		Btn->SetTouchMethod(EButtonTouchMethod::DownAndUp);
+
+		UBorder* Bg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Bg"), Name));
+		Bg->SetBrushColor(FLinearColor::Transparent);
+		Bg->SetPadding(FMargin(0.0f));
+		Bg->SetHorizontalAlignment(HAlign_Center);
+		Bg->SetVerticalAlignment(VAlign_Center);
+
+		UTextBlock* Txt = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), *FString::Printf(TEXT("%s_Label"), Name));
 		Txt->SetText(FText::FromString(Label));
+		Txt->SetFont(MakeMonoFont(Label.Len() > 1 ? 26 : 32, 40));
+		Txt->SetColorAndOpacity(FSlateColor(PhosphorWhite));
 		Txt->SetJustification(ETextJustify::Center);
-		Txt->SetColorAndOpacity(FSlateColor(FLinearColor::White));
-		Btn->SetContent(Txt);
+		ApplyShadow(Txt, true);
+
+		Bg->SetContent(Txt);
+		Btn->SetContent(Bg);
+		if (UButtonSlot* BtnSlot = Cast<UButtonSlot>(Bg->Slot))
+		{
+			BtnSlot->SetPadding(FMargin(0.0f));
+			BtnSlot->SetHorizontalAlignment(HAlign_Fill);
+			BtnSlot->SetVerticalAlignment(VAlign_Fill);
+		}
+
+		Box->AddChild(Btn);
+
+		KeyVisuals[VisualIndex].Button = Btn;
+		KeyVisuals[VisualIndex].Background = Bg;
+		KeyVisuals[VisualIndex].Label = Txt;
+
+		Btn->OnUnhovered.AddDynamic(this, &UKeypadWidget::OnUnhoverAny);
+		// Store UButton returned inside a SizeBox wrapper via grid insertion below.
 		return Btn;
 	};
 
-	const FLinearColor DigitColor(0.22f, 0.23f, 0.26f, 1.0f);
-	const FLinearColor ActionColor(0.32f, 0.25f, 0.16f, 1.0f);
-	const FLinearColor SubmitColor(0.16f, 0.42f, 0.22f, 1.0f);
-
-	UButton* B1 = MakeButton(TEXT("Btn1"), TEXT("1"), DigitColor); B1->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn1);
-	UButton* B2 = MakeButton(TEXT("Btn2"), TEXT("2"), DigitColor); B2->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn2);
-	UButton* B3 = MakeButton(TEXT("Btn3"), TEXT("3"), DigitColor); B3->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn3);
-	UButton* B4 = MakeButton(TEXT("Btn4"), TEXT("4"), DigitColor); B4->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn4);
-	UButton* B5 = MakeButton(TEXT("Btn5"), TEXT("5"), DigitColor); B5->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn5);
-	UButton* B6 = MakeButton(TEXT("Btn6"), TEXT("6"), DigitColor); B6->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn6);
-	UButton* B7 = MakeButton(TEXT("Btn7"), TEXT("7"), DigitColor); B7->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn7);
-	UButton* B8 = MakeButton(TEXT("Btn8"), TEXT("8"), DigitColor); B8->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn8);
-	UButton* B9 = MakeButton(TEXT("Btn9"), TEXT("9"), DigitColor); B9->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn9);
-	UButton* BClr = MakeButton(TEXT("BtnClear"), TEXT("CLR"), ActionColor); BClr->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnClear);
-	UButton* B0 = MakeButton(TEXT("Btn0"), TEXT("0"), DigitColor); B0->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn0);
-	UButton* BBsp = MakeButton(TEXT("BtnBsp"), TEXT("<--"), ActionColor); BBsp->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnBackspace);
-
-	Grid->AddChildToUniformGrid(B1, 0, 0); Grid->AddChildToUniformGrid(B2, 0, 1); Grid->AddChildToUniformGrid(B3, 0, 2);
-	Grid->AddChildToUniformGrid(B4, 1, 0); Grid->AddChildToUniformGrid(B5, 1, 1); Grid->AddChildToUniformGrid(B6, 1, 2);
-	Grid->AddChildToUniformGrid(B7, 2, 0); Grid->AddChildToUniformGrid(B8, 2, 1); Grid->AddChildToUniformGrid(B9, 2, 2);
-	Grid->AddChildToUniformGrid(BClr, 3, 0); Grid->AddChildToUniformGrid(B0, 3, 1); Grid->AddChildToUniformGrid(BBsp, 3, 2);
-
-	// Bottom row: Close / Submit
-	UHorizontalBox* BottomRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("BottomRow"));
-	if (UVerticalBoxSlot* BottomSlot = VBox->AddChildToVerticalBox(BottomRow))
+	auto AddGridKey = [&](int32 VisualIndex, const TCHAR* Name, const FString& Label, int32 Row, int32 Col) -> UButton*
 	{
-		BottomSlot->SetPadding(FMargin(0.0f, 12.0f, 0.0f, 0.0f));
-	}
+		UButton* Btn = MakeOSDKey(VisualIndex, Name, Label);
+		if (UWidget* ParentBox = Btn->GetParent())
+		{
+			if (UUniformGridSlot* GSlot = Grid->AddChildToUniformGrid(ParentBox, Row, Col))
+			{
+				GSlot->SetHorizontalAlignment(HAlign_Center);
+				GSlot->SetVerticalAlignment(VAlign_Center);
+			}
+		}
+		return Btn;
+	};
 
-	UButton* BClose = MakeButton(TEXT("BtnClose"), TEXT("EXIT"), FLinearColor(0.42f, 0.16f, 0.16f, 1.0f));
-	BClose->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnClose);
-	if (UHorizontalBoxSlot* CS = BottomRow->AddChildToHorizontalBox(BClose))
-	{
-		CS->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-		CS->SetPadding(FMargin(0.0f, 0.0f, 6.0f, 0.0f));
-	}
+	UButton* B1 = AddGridKey(1, TEXT("Btn1"), TEXT("1"), 0, 0); B1->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn1); B1->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn1);
+	UButton* B2 = AddGridKey(2, TEXT("Btn2"), TEXT("2"), 0, 1); B2->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn2); B2->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn2);
+	UButton* B3 = AddGridKey(3, TEXT("Btn3"), TEXT("3"), 0, 2); B3->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn3); B3->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn3);
 
-	UButton* BSub = MakeButton(TEXT("BtnSubmit"), TEXT("ENTER"), SubmitColor);
-	BSub->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnSubmit);
-	if (UHorizontalBoxSlot* SS = BottomRow->AddChildToHorizontalBox(BSub))
+	UButton* B4 = AddGridKey(4, TEXT("Btn4"), TEXT("4"), 1, 0); B4->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn4); B4->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn4);
+	UButton* B5 = AddGridKey(5, TEXT("Btn5"), TEXT("5"), 1, 1); B5->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn5); B5->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn5);
+	UButton* B6 = AddGridKey(6, TEXT("Btn6"), TEXT("6"), 1, 2); B6->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn6); B6->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn6);
+
+	UButton* B7 = AddGridKey(7, TEXT("Btn7"), TEXT("7"), 2, 0); B7->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn7); B7->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn7);
+	UButton* B8 = AddGridKey(8, TEXT("Btn8"), TEXT("8"), 2, 1); B8->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn8); B8->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn8);
+	UButton* B9 = AddGridKey(9, TEXT("Btn9"), TEXT("9"), 2, 2); B9->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn9); B9->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn9);
+
+	UButton* BClr = AddGridKey(10, TEXT("BtnClear"), TEXT("CLR"), 3, 0); BClr->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnClear); BClr->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtnClear);
+	UButton* B0 = AddGridKey(0, TEXT("Btn0"), TEXT("0"), 3, 1); B0->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtn0); B0->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtn0);
+	UButton* BOk = AddGridKey(11, TEXT("BtnSubmit"), TEXT("OK"), 3, 2); BOk->OnClicked.AddDynamic(this, &UKeypadWidget::OnBtnSubmit); BOk->OnHovered.AddDynamic(this, &UKeypadWidget::OnHoverBtnSubmit);
+
+	// Bottom dimmed footer hint: "ESC CANCEL"
+	UTextBlock* FooterText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("EscCancelFooter"));
+	FooterText->SetText(FText::FromString(TEXT("ESC CANCEL")));
+	FooterText->SetFont(MakeMonoFont(15, 160));
+	FooterText->SetColorAndOpacity(FSlateColor(FooterMuted));
+	FooterText->SetJustification(ETextJustify::Center);
+	ApplyShadow(FooterText, true);
+	FooterText->SetVisibility(ESlateVisibility::HitTestInvisible);
+	if (UCanvasPanelSlot* FSlot = Root->AddChildToCanvas(FooterText))
 	{
-		SS->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-		SS->SetPadding(FMargin(6.0f, 0.0f, 0.0f, 0.0f));
+		FSlot->SetAnchors(FAnchors(0.5f, 1.0f));
+		FSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+		FSlot->SetPosition(FVector2D(0.0f, -54.0f));
+		FSlot->SetAutoSize(true);
+		FSlot->SetZOrder(2);
 	}
 
 	// Full-screen static glitch overlay (hidden until Horror Event Director fires)
@@ -227,22 +397,90 @@ void UKeypadWidget::BuildDefaultLayout()
 	{
 		StSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 		StSlot->SetOffsets(FMargin(0.0f));
+		StSlot->SetZOrder(10);
+	}
+}
+
+void UKeypadWidget::RebuildDigitSlots()
+{
+	using namespace KeypadOSDPalette;
+
+	if (!DigitSlotsRow || !WidgetTree)
+	{
+		return;
+	}
+
+	DigitSlotsRow->ClearChildren();
+	DigitSlotTexts.Empty();
+	DigitSlotUnderlines.Empty();
+
+	for (int32 i = 0; i < ExpectedCodeLength; ++i)
+	{
+		UVerticalBox* SlotCol = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		if (UHorizontalBoxSlot* ColSlot = DigitSlotsRow->AddChildToHorizontalBox(SlotCol))
+		{
+			ColSlot->SetPadding(FMargin(11.0f, 0.0f));
+			ColSlot->SetVerticalAlignment(VAlign_Bottom);
+		}
+
+		USizeBox* DigitSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		DigitSize->SetWidthOverride(58.0f);
+		DigitSize->SetHeightOverride(66.0f);
+
+		UTextBlock* DigitTxt = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
+		DigitTxt->SetText(FText::FromString(TEXT("_")));
+		DigitTxt->SetFont(MakeMonoFont(50, 0));
+		DigitTxt->SetColorAndOpacity(FSlateColor(PhosphorWhite));
+		DigitTxt->SetJustification(ETextJustify::Center);
+		ApplyShadow(DigitTxt, true);
+		DigitSize->AddChild(DigitTxt);
+
+		if (UVerticalBoxSlot* TS = SlotCol->AddChildToVerticalBox(DigitSize))
+		{
+			TS->SetHorizontalAlignment(HAlign_Center);
+			TS->SetVerticalAlignment(VAlign_Bottom);
+			TS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
+		}
+
+		USizeBox* LineSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		LineSize->SetWidthOverride(58.0f);
+		LineSize->SetHeightOverride(3.0f);
+
+		UBorder* Underline = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+		Underline->SetBrushColor(PhosphorWhite);
+		LineSize->AddChild(Underline);
+
+		if (UVerticalBoxSlot* LS = SlotCol->AddChildToVerticalBox(LineSize))
+		{
+			LS->SetHorizontalAlignment(HAlign_Center);
+		}
+
+		DigitSlotTexts.Add(DigitTxt);
+		DigitSlotUnderlines.Add(Underline);
 	}
 }
 
 void UKeypadWidget::InitializeForCage(ALockedCage* InTargetCage)
 {
+	using namespace KeypadOSDPalette;
+
 	TargetCage = InTargetCage;
 	CurrentInput.Empty();
 	bInputLockedForUnlock = false;
+	bShowingError = false;
 
 	if (InTargetCage)
 	{
-		ExpectedCodeLength = FMath::Clamp(InTargetCage->GetCodeLength(), 3, 8);
+		const int32 NewLen = FMath::Clamp(InTargetCage->GetCodeLength(), 3, 8);
+		if (NewLen != ExpectedCodeLength)
+		{
+			ExpectedCodeLength = NewLen;
+			RebuildDigitSlots();
+		}
 		if (TitleText)
 		{
-			TitleText->SetText(InTargetCage->GetCageDisplayLabel());
-			TitleText->SetColorAndOpacity(FSlateColor(InTargetCage->GetIndicatorColor()));
+			TitleText->SetText(FText::FromString(TEXT("LOCK ACCESS")));
+			TitleText->SetColorAndOpacity(FSlateColor(PhosphorWhite));
 		}
 		if (InTargetCage->StaticGlitchSound && !StaticGlitchSound)
 		{
@@ -250,7 +488,70 @@ void UKeypadWidget::InitializeForCage(ALockedCage* InTargetCage)
 		}
 	}
 
+	if (StatusText)
+	{
+		StatusText->SetText(FText::GetEmpty());
+		StatusText->SetVisibility(ESlateVisibility::Hidden);
+	}
+
+	SetSlotColors(PhosphorWhite, PhosphorWhite);
 	RefreshDisplay();
+	RefreshButtonHighlights();
+}
+
+void UKeypadWidget::SetSlotColors(const FLinearColor& DigitColor, const FLinearColor& UnderlineColor)
+{
+	for (UTextBlock* Txt : DigitSlotTexts)
+	{
+		if (Txt)
+		{
+			Txt->SetColorAndOpacity(FSlateColor(DigitColor));
+		}
+	}
+	for (UBorder* Line : DigitSlotUnderlines)
+	{
+		if (Line)
+		{
+			Line->SetBrushColor(UnderlineColor);
+		}
+	}
+}
+
+void UKeypadWidget::RefreshButtonHighlights()
+{
+	using namespace KeypadOSDPalette;
+
+	for (int32 i = 0; i < KeyVisuals.Num(); ++i)
+	{
+		const FKeyVisual& KV = KeyVisuals[i];
+		const bool bHighlighted = (i == HoveredKeyIndex) || (i == PressedKeyIndex);
+		if (KV.Background.IsValid())
+		{
+			KV.Background->SetBrushColor(bHighlighted ? PhosphorWhite : FLinearColor::Transparent);
+		}
+		if (KV.Label.IsValid())
+		{
+			KV.Label->SetColorAndOpacity(FSlateColor(bHighlighted ? InvertedBlack : PhosphorWhite));
+			ApplyShadow(KV.Label.Get(), !bHighlighted);
+		}
+	}
+}
+
+void UKeypadWidget::HandleKeyPressedVisual(int32 VisualIndex)
+{
+	PressedKeyIndex = VisualIndex;
+	RefreshButtonHighlights();
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(PressFlashTimerHandle);
+		World->GetTimerManager().SetTimer(PressFlashTimerHandle, this, &UKeypadWidget::ClearPressedVisual, 0.11f, false);
+	}
+}
+
+void UKeypadWidget::ClearPressedVisual()
+{
+	PressedKeyIndex = INDEX_NONE;
+	RefreshButtonHighlights();
 }
 
 void UKeypadWidget::AppendDigit(const FString& Digit)
@@ -266,12 +567,16 @@ void UKeypadWidget::AppendDigit(const FString& Digit)
 		return;
 	}
 
-	CurrentInput.AppendChar(Ch);
-	if (KeypressSound)
+	if (bShowingError)
 	{
-		UGameplayStatics::PlaySound2D(this, KeypressSound, 0.5f);
+		ResetErrorFlash();
 	}
+
+	CurrentInput.AppendChar(Ch);
+	PlayUISound(KeypressSound, 0.5f);
+	HandleKeyPressedVisual(Ch - TEXT('0'));
 	RefreshDisplay();
+	SetKeyboardFocus();
 }
 
 void UKeypadWidget::Backspace()
@@ -281,7 +586,9 @@ void UKeypadWidget::Backspace()
 		return;
 	}
 	CurrentInput.LeftChopInline(1);
+	PlayUISound(KeypressSound, 0.35f);
 	RefreshDisplay();
+	SetKeyboardFocus();
 }
 
 void UKeypadWidget::ClearInput()
@@ -291,48 +598,51 @@ void UKeypadWidget::ClearInput()
 		return;
 	}
 	CurrentInput.Empty();
+	PlayUISound(KeypressSound, 0.35f);
+	HandleKeyPressedVisual(10);
 	RefreshDisplay();
+	SetKeyboardFocus();
 }
 
 void UKeypadWidget::SubmitCode()
 {
+	using namespace KeypadOSDPalette;
+
 	if (bInputLockedForUnlock || !TargetCage.IsValid())
 	{
 		return;
 	}
 
+	HandleKeyPressedVisual(11);
 	const bool bCorrect = TargetCage->TrySubmitCode(CurrentInput);
 	OnCodeFeedback(bCorrect);
 
 	if (bCorrect)
 	{
 		bInputLockedForUnlock = true;
-		if (CodeDisplayText)
-		{
-			CodeDisplayText->SetColorAndOpacity(FSlateColor(FLinearColor(0.28f, 0.98f, 0.45f, 1.0f)));
-		}
+		bShowingError = false;
+		SetSlotColors(SuccessGreen, SuccessGreen);
 		if (StatusText)
 		{
-			StatusText->SetText(FText::FromString(TEXT("ACCESS GRANTED — OPENING...")));
-			StatusText->SetColorAndOpacity(FSlateColor(FLinearColor(0.28f, 0.98f, 0.45f, 1.0f)));
+			StatusText->SetText(FText::FromString(TEXT("ACCESS GRANTED")));
+			StatusText->SetColorAndOpacity(FSlateColor(SuccessGreen));
+			StatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		if (UWorld* World = GetWorld())
 		{
+			World->GetTimerManager().ClearTimer(ErrorFlashTimerHandle);
 			World->GetTimerManager().SetTimer(CloseDelayTimerHandle, this, &UKeypadWidget::CloseKeypad, 0.25f, false);
 		}
 	}
 	else
 	{
-		CurrentInput.Empty();
-		RefreshDisplay();
-		if (CodeDisplayText)
-		{
-			CodeDisplayText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.22f, 0.20f, 1.0f)));
-		}
+		bShowingError = true;
+		SetSlotColors(ErrorCrimson, ErrorCrimson);
 		if (StatusText)
 		{
-			StatusText->SetText(FText::FromString(TEXT("INCORRECT CODE")));
-			StatusText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.28f, 0.25f, 1.0f)));
+			StatusText->SetText(FText::FromString(TEXT("DENIED")));
+			StatusText->SetColorAndOpacity(FSlateColor(ErrorCrimson));
+			StatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		if (UWorld* World = GetWorld())
 		{
@@ -344,19 +654,30 @@ void UKeypadWidget::SubmitCode()
 
 void UKeypadWidget::ResetErrorFlash()
 {
-	if (CodeDisplayText && !bInputLockedForUnlock)
+	using namespace KeypadOSDPalette;
+
+	if (UWorld* World = GetWorld())
 	{
-		CodeDisplayText->SetColorAndOpacity(FSlateColor(FLinearColor(0.85f, 0.96f, 0.72f, 1.0f)));
+		World->GetTimerManager().ClearTimer(ErrorFlashTimerHandle);
 	}
-	if (StatusText && !bInputLockedForUnlock)
+	if (bInputLockedForUnlock)
 	{
-		StatusText->SetText(FText::FromString(TEXT("ESC / Right-Click to close")));
-		StatusText->SetColorAndOpacity(FSlateColor(FLinearColor(0.70f, 0.70f, 0.72f, 0.9f)));
+		return;
 	}
+	bShowingError = false;
+	CurrentInput.Empty();
+	SetSlotColors(PhosphorWhite, PhosphorWhite);
+	if (StatusText)
+	{
+		StatusText->SetText(FText::GetEmpty());
+		StatusText->SetVisibility(ESlateVisibility::Hidden);
+	}
+	RefreshDisplay();
 }
 
 void UKeypadWidget::CloseKeypad()
 {
+	SetGameplayHUDPromptHidden(false);
 	RestoreGameplayInput();
 	RemoveFromParent();
 }
@@ -381,15 +702,10 @@ void UKeypadWidget::TriggerStaticInterference(float DurationSeconds)
 	StaticTimeRemaining = DurationSeconds;
 	if (StaticOverlayBorder)
 	{
-		// Keep HitTestInvisible so player can still type through psychological static.
 		StaticOverlayBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 
-	if (StaticGlitchSound)
-	{
-		UGameplayStatics::PlaySound2D(this, StaticGlitchSound, 0.65f);
-	}
-
+	PlayUISound(StaticGlitchSound, 0.65f);
 	OnStaticInterferenceStarted(DurationSeconds);
 
 	if (UWorld* World = GetWorld())
@@ -432,29 +748,26 @@ void UKeypadWidget::EndStaticInterference()
 
 void UKeypadWidget::RefreshDisplay()
 {
-	if (!CodeDisplayText)
-	{
-		return;
-	}
-
 	FString Display;
 	Display.Reserve(ExpectedCodeLength * 2);
 	for (int32 i = 0; i < ExpectedCodeLength; ++i)
 	{
+		const bool bFilled = (i < CurrentInput.Len());
+		const FString CharStr = bFilled ? FString::Chr(CurrentInput[i]) : TEXT("_");
+		if (DigitSlotTexts.IsValidIndex(i) && DigitSlotTexts[i])
+		{
+			DigitSlotTexts[i]->SetText(FText::FromString(CharStr));
+		}
 		if (i > 0)
 		{
 			Display.AppendChar(TEXT(' '));
 		}
-		if (i < CurrentInput.Len())
-		{
-			Display.AppendChar(CurrentInput[i]);
-		}
-		else
-		{
-			Display.AppendChar(TEXT('_'));
-		}
+		Display.Append(CharStr);
 	}
-	CodeDisplayText->SetText(FText::FromString(Display));
+	if (CodeDisplayText)
+	{
+		CodeDisplayText->SetText(FText::FromString(Display));
+	}
 }
 
 FReply UKeypadWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
@@ -517,6 +830,18 @@ void UKeypadWidget::OnBtn7() { AppendDigit(TEXT("7")); }
 void UKeypadWidget::OnBtn8() { AppendDigit(TEXT("8")); }
 void UKeypadWidget::OnBtn9() { AppendDigit(TEXT("9")); }
 void UKeypadWidget::OnBtnClear() { ClearInput(); }
-void UKeypadWidget::OnBtnBackspace() { Backspace(); }
 void UKeypadWidget::OnBtnSubmit() { SubmitCode(); }
-void UKeypadWidget::OnBtnClose() { CloseKeypad(); }
+
+void UKeypadWidget::OnHoverBtn0() { HoveredKeyIndex = 0; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn1() { HoveredKeyIndex = 1; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn2() { HoveredKeyIndex = 2; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn3() { HoveredKeyIndex = 3; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn4() { HoveredKeyIndex = 4; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn5() { HoveredKeyIndex = 5; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn6() { HoveredKeyIndex = 6; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn7() { HoveredKeyIndex = 7; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn8() { HoveredKeyIndex = 8; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtn9() { HoveredKeyIndex = 9; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtnClear() { HoveredKeyIndex = 10; RefreshButtonHighlights(); }
+void UKeypadWidget::OnHoverBtnSubmit() { HoveredKeyIndex = 11; RefreshButtonHighlights(); }
+void UKeypadWidget::OnUnhoverAny() { HoveredKeyIndex = INDEX_NONE; RefreshButtonHighlights(); }

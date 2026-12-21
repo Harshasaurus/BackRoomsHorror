@@ -200,6 +200,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Pieces")
 	bool RegisterPhotoPiecePlaced(EPhotoPieceID PieceID);
 
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Run")
+	void StartGameplayRun();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Run")
+	void FreezeRunTimer();
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Run")
+	float GetRunElapsedSeconds() const;
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Run")
+	bool IsGameplayStarted() const { return bGameplayStarted; }
+
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Exit")
 	void NotifyPlayerEscaped();
 
@@ -231,6 +243,10 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Backrooms|Pieces")
 	bool IsPiecePlaced(EPhotoPieceID PieceID) const { return PlacedPieces.Contains(PieceID); }
+
+	// 4-bit mask matching viewer front-facing frame corners: bit 0=TL, 1=TR, 2=BL, 3=BR.
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Pieces")
+	uint8 GetFilledQuadrantMask() const;
 
 	UFUNCTION(BlueprintPure, Category = "Backrooms|State")
 	int32 GetUnlockedCageCount() const { return UnlockedCageCount; }
@@ -325,6 +341,10 @@ private:
 
 	FRandomStream RandomStream;
 	bool bHintsAssignedToFinalPool = false;
+	bool bGameplayStarted = false;
+	bool bRunTimerActive = false;
+	double RunStartWorldTime = 0.0;
+	float FrozenRunElapsedSeconds = 0.0f;
 
 	static TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ABackroomsGameManager>> CachedManagersByWorld;
 };

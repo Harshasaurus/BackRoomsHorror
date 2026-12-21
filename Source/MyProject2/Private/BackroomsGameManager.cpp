@@ -1,11 +1,14 @@
 #include "BackroomsGameManager.h"
 #include "MyProject2.h"
+#include "PhotoFrameHub.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "NavigationSystem.h"
+#include "TimerManager.h"
 
 TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ABackroomsGameManager>> ABackroomsGameManager::CachedManagersByWorld;
 
@@ -93,6 +96,33 @@ void ABackroomsGameManager::BeginPlay()
 	if (bAutoInitializeOnBeginPlay)
 	{
 		InitializeRun(false);
+	}
+
+	if (UWorld* World = GetWorld(); World && World->IsGameWorld())
+	{
+		// In packaged builds, UNavigationSystemV1::OnWorldInitDone skips full RebuildAll() for Dynamic navmeshes.
+		// Trigger one full build on next tick after all level actors/bounds/enemy components finish BeginPlay.
+		World->GetTimerManager().SetTimerForNextTick([WeakThis = TWeakObjectPtr<ABackroomsGameManager>(this)]()
+		{
+			if (!WeakThis.IsValid())
+			{
+				return;
+			}
+			UWorld* W = WeakThis->GetWorld();
+			if (!W)
+			{
+				return;
+			}
+			if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(W))
+			{
+				const double StartTime = FPlatformTime::Seconds();
+				NavSys->ReleaseInitialBuildingLock();
+				NavSys->Build();
+				const double ElapsedMs = (FPlatformTime::Seconds() - StartTime) * 1000.0;
+				UE_LOG(LogBackrooms, Log, TEXT("Full runtime NavMesh build finished in %.1f ms (IsBuilding=%d)"),
+					ElapsedMs, NavSys->IsNavigationBeingBuilt(W) ? 1 : 0);
+			}
+		});
 	}
 }
 
@@ -537,6 +567,11 @@ void ABackroomsGameManager::KillLightsRandomFraction_Tier3(float FractionToKill)
 		}
 	}
 
+	if (AliveIndices.Num() == 0)
+	{
+		return;
+	}
+
 	const int32 KillCount = FMath::Clamp(FMath::RoundToInt(SharedCeilingLights.Num() * FractionToKill), 1, AliveIndices.Num());
 	for (int32 i = 0; i < AliveIndices.Num() - 1; ++i)
 	{
@@ -719,6 +754,25 @@ void ABackroomsGameManager::NotifyPieceCollected(EPhotoPieceID PieceID)
 	}
 }
 
+uint8 ABackroomsGameManager::GetFilledQuadrantMask() const
+{
+	if (const APhotoFrameHub* Hub = Cast<APhotoFrameHub>(RegisteredHub.Get()))
+	{
+		return Hub->GetFilledQuadrantMask();
+	}
+
+	uint8 Mask = 0;
+	for (const EPhotoPieceID ID : PlacedPieces)
+	{
+		const int32 Idx = static_cast<int32>(ID) - 1;
+		if (Idx >= 0 && Idx < 4)
+		{
+			Mask |= static_cast<uint8>(1u << Idx);
+		}
+	}
+	return Mask;
+}
+
 bool ABackroomsGameManager::RegisterPhotoPiecePlaced(EPhotoPieceID PieceID)
 {
 	if (PieceID == EPhotoPieceID::None || PlacedPieces.Contains(PieceID))
@@ -753,6 +807,35 @@ bool ABackroomsGameManager::RegisterPhotoPiecePlaced(EPhotoPieceID PieceID)
 	return true;
 }
 
+void ABackroomsGameManager::StartGameplayRun()
+{
+	bGameplayStarted = true;
+	if (!bRunTimerActive)
+	{
+		bRunTimerActive = true;
+		FrozenRunElapsedSeconds = 0.0f;
+		RunStartWorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	}
+}
+
+void ABackroomsGameManager::FreezeRunTimer()
+{
+	if (bRunTimerActive && GetWorld())
+	{
+		FrozenRunElapsedSeconds = FMath::Max(0.0f, static_cast<float>(GetWorld()->GetTimeSeconds() - RunStartWorldTime));
+		bRunTimerActive = false;
+	}
+}
+
+float ABackroomsGameManager::GetRunElapsedSeconds() const
+{
+	if (bRunTimerActive && GetWorld())
+	{
+		return FMath::Max(0.0f, static_cast<float>(GetWorld()->GetTimeSeconds() - RunStartWorldTime));
+	}
+	return FrozenRunElapsedSeconds;
+}
+
 void ABackroomsGameManager::NotifyPlayerEscaped()
 {
 	if (bMatchEscaped)
@@ -760,8 +843,9 @@ void ABackroomsGameManager::NotifyPlayerEscaped()
 		return;
 	}
 
+	FreezeRunTimer();
 	bMatchEscaped = true;
-	UE_LOG(LogBackrooms, Log, TEXT("Player escaped the Backrooms!"));
+	UE_LOG(LogBackrooms, Log, TEXT("Player escaped the Backrooms! (Elapsed=%.1fs)"), FrozenRunElapsedSeconds);
 	OnMatchEscaped.Broadcast();
 }
 

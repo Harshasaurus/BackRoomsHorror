@@ -14,8 +14,8 @@ APhotoPieceActor::APhotoPieceActor()
 	RootComponent = PieceMesh;
 	PieceMesh->SetCollisionProfileName(TEXT("BlockAllDynamic"));
 	PieceMesh->SetSimulatePhysics(false);
-	// Plane oriented facing +X with upright, non-mirrored UVs at ~48x41cm (matching frame quadrant).
-	PieceMesh->SetRelativeScale3D(FVector(0.42f, 0.36f, 1.0f));
+	// Plane oriented facing +X with upright, non-mirrored UVs scaled by 1.08x to match interlocking 0.54 UV overscan.
+	PieceMesh->SetRelativeScale3D(FVector(0.4536f, 0.3888f, 1.0f));
 	PieceMesh->SetRelativeRotation(FRotationMatrix::MakeFromXY(FVector(0.0f, -1.0f, 0.0f), FVector(0.0f, 0.0f, -1.0f)).Rotator());
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> DefaultPlane(TEXT("/Engine/BasicShapes/Plane.Plane"));
@@ -49,15 +49,27 @@ void APhotoPieceActor::BeginPlay()
 	}
 }
 
+int32 APhotoPieceActor::GetQuadrantIndexForPiece(EPhotoPieceID InPieceID)
+{
+	switch (InPieceID)
+	{
+	case EPhotoPieceID::Piece1: return 0; // Top-Left (Q0)
+	case EPhotoPieceID::Piece2: return 1; // Top-Right (Q1)
+	case EPhotoPieceID::Piece3: return 2; // Bottom-Left (Q2)
+	case EPhotoPieceID::Piece4: return 3; // Bottom-Right (Q3)
+	default: return 0;
+	}
+}
+
 FVector2D APhotoPieceActor::GetUVOffsetForPiece(EPhotoPieceID InPieceID)
 {
 	switch (InPieceID)
 	{
-	case EPhotoPieceID::Piece1: return FVector2D(0.0f, 0.0f); // Top-Left
-	case EPhotoPieceID::Piece2: return FVector2D(0.5f, 0.0f); // Top-Right
-	case EPhotoPieceID::Piece3: return FVector2D(0.0f, 0.5f); // Bottom-Left
-	case EPhotoPieceID::Piece4: return FVector2D(0.5f, 0.5f); // Bottom-Right
-	default: return FVector2D(0.0f, 0.0f);
+	case EPhotoPieceID::Piece1: return FVector2D(0.00f, 0.00f); // Top-Left [0.00..0.54, 0.00..0.54]
+	case EPhotoPieceID::Piece2: return FVector2D(0.46f, 0.00f); // Top-Right [0.46..1.00, 0.00..0.54]
+	case EPhotoPieceID::Piece3: return FVector2D(0.00f, 0.46f); // Bottom-Left [0.00..0.54, 0.46..1.00]
+	case EPhotoPieceID::Piece4: return FVector2D(0.46f, 0.46f); // Bottom-Right [0.46..1.00, 0.46..1.00]
+	default: return FVector2D(0.00f, 0.00f);
 	}
 }
 
@@ -103,8 +115,31 @@ void APhotoPieceActor::ApplyQuadrantMaterial()
 			QuadrantMID->SetTextureParameterValue(TEXT("PhotoTexture"), FullPhotoTexture);
 		}
 		const FVector2D Offset = GetUVOffsetForPiece(PieceID);
-		QuadrantMID->SetVectorParameterValue(TEXT("UVScale"), FLinearColor(0.5f, 0.5f, 0.0f, 0.0f));
+		QuadrantMID->SetVectorParameterValue(TEXT("UVScale"), FLinearColor(QuadrantUVScale, QuadrantUVScale, 0.0f, 0.0f));
 		QuadrantMID->SetVectorParameterValue(TEXT("UVOffset"), FLinearColor(Offset.X, Offset.Y, 0.0f, 0.0f));
+
+		const int32 QIdx = GetQuadrantIndexForPiece(PieceID);
+		UTexture2D* TearMask = TearMaskTextures.IsValidIndex(QIdx) ? TearMaskTextures[QIdx].Get() : nullptr;
+		if (!TearMask)
+		{
+			const FString MaskPath = FString::Printf(TEXT("/Game/Assets/Props/PhotoMasks/T_PhotoTearMask_Q%d.T_PhotoTearMask_Q%d"), QIdx, QIdx);
+			TearMask = LoadObject<UTexture2D>(nullptr, *MaskPath);
+		}
+		if (TearMask)
+		{
+			QuadrantMID->SetTextureParameterValue(TEXT("TearMask"), TearMask);
+		}
+
+		UTexture2D* TearRim = TearRimTextures.IsValidIndex(QIdx) ? TearRimTextures[QIdx].Get() : nullptr;
+		if (!TearRim)
+		{
+			const FString RimPath = FString::Printf(TEXT("/Game/Assets/Props/PhotoMasks/T_PhotoTearRim_Q%d.T_PhotoTearRim_Q%d"), QIdx, QIdx);
+			TearRim = LoadObject<UTexture2D>(nullptr, *RimPath);
+		}
+		if (TearRim)
+		{
+			QuadrantMID->SetTextureParameterValue(TEXT("TearRimMask"), TearRim);
+		}
 	}
 }
 

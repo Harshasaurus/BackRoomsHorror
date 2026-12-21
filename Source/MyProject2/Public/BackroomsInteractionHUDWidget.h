@@ -6,7 +6,6 @@
 #include "BackroomsInteractionHUDWidget.generated.h"
 
 class UBorder;
-class UButton;
 class UPanelWidget;
 class UProgressBar;
 class UTextBlock;
@@ -25,6 +24,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
 	void ShowToastMessage(const FText& Message, float DurationSeconds = 3.0f);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
+	void UpdateFrameProgress(int32 PlacedCount, uint8 FilledQuadrantMask, int32 TotalCount = 4, bool bGateOpen = false);
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
 	void UpdateObjectiveProgress(int32 PlacedCount, int32 TotalCount, bool bGateOpen);
@@ -48,16 +50,13 @@ public:
 	void SetGameplayHUDVisible(bool bVisible);
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
+	void SetCrosshairVisible(bool bVisible);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
 	void SetSignalBlackout(float Alpha01, const FText& StatusText, float TextOpacity01);
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
 	void HideSignalBlackout();
-
-	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
-	void ShowGameOverScreen();
-
-	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
-	void HideGameOverScreen();
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|HUD")
 	void TriggerDamageFlash(float StartAlpha = 0.42f);
@@ -74,6 +73,15 @@ protected:
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
 	TObjectPtr<UBorder> InteractionPromptCard = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
+	TObjectPtr<UBorder> PromptKeycapBorder = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
+	TObjectPtr<UTextBlock> PromptKeycapText = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
+	TObjectPtr<UBorder> PromptUnderline = nullptr;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
 	TObjectPtr<UTextBlock> ObjectiveText = nullptr;
@@ -142,25 +150,10 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
 	TObjectPtr<UTextBlock> SignalBlackoutText = nullptr;
 
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
-	TObjectPtr<UBorder> GameOverOverlay = nullptr;
-
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
-	TObjectPtr<UButton> RestartButton = nullptr;
-
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Backrooms|HUD")
-	TObjectPtr<UButton> QuitButton = nullptr;
-
 private:
 	void BuildDefaultLayout();
 	void ClearToast();
 	void StepDamageFlash();
-
-	UFUNCTION()
-	void OnRestartClicked();
-
-	UFUNCTION()
-	void OnQuitClicked();
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UBorder>> FrameSlotOuters;

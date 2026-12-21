@@ -39,6 +39,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Backrooms|Cage")
 	TObjectPtr<UStaticMeshComponent> KeypadMesh = nullptr;
 
+	// Optional companion screen mesh for multi-part codelock GLB imports (rides on KeypadMesh).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Backrooms|Cage")
+	TObjectPtr<UStaticMeshComponent> KeypadScreenMesh = nullptr;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Backrooms|Cage")
 	TObjectPtr<USceneComponent> PieceSpawnPoint = nullptr;
 

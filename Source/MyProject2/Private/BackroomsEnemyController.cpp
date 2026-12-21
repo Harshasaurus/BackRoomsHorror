@@ -16,7 +16,6 @@
 #include "Perception/AISenseConfig_Hearing.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "Perception/AISense_Hearing.h"
-#include "Perception/AISense_Sight.h"
 #include "TimerManager.h"
 
 ABackroomsEnemyController::ABackroomsEnemyController()
@@ -28,16 +27,16 @@ ABackroomsEnemyController::ABackroomsEnemyController()
 
 	SightConfig = CreateDefaultSubobject<UAISenseConfig_Sight>(TEXT("SightConfig"));
 	SightConfig->SightRadius = 3800.0f;
-	SightConfig->LoseSightRadius = 4600.0f;
+	SightConfig->LoseSightRadius = 4000.0f;
 	SightConfig->PeripheralVisionAngleDegrees = 85.0f;
-	SightConfig->SetMaxAge(7.0f);
+	SightConfig->SetMaxAge(0.5f);
 	SightConfig->DetectionByAffiliation.bDetectEnemies = true;
 	SightConfig->DetectionByAffiliation.bDetectNeutrals = true;
 	SightConfig->DetectionByAffiliation.bDetectFriendlies = true;
 
 	HearingConfig = CreateDefaultSubobject<UAISenseConfig_Hearing>(TEXT("HearingConfig"));
 	HearingConfig->HearingRange = 1400.0f;
-	HearingConfig->SetMaxAge(6.0f);
+	HearingConfig->SetMaxAge(4.0f);
 	HearingConfig->DetectionByAffiliation.bDetectEnemies = true;
 	HearingConfig->DetectionByAffiliation.bDetectNeutrals = true;
 	HearingConfig->DetectionByAffiliation.bDetectFriendlies = true;
@@ -47,11 +46,42 @@ ABackroomsEnemyController::ABackroomsEnemyController()
 	AIPerceptionComp->SetDominantSense(SightConfig->GetSenseImplementation());
 }
 
+void ABackroomsEnemyController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (GetPawn())
+	{
+		if (!ControlledEnemy.IsValid())
+		{
+			ControlledEnemy = Cast<ABackroomsEnemy>(GetPawn());
+		}
+		if (!bUseBehaviorTree || !OptionalBehaviorTree)
+		{
+			StartBrainTimerIfNeeded();
+		}
+	}
+}
+
+void ABackroomsEnemyController::StartBrainTimerIfNeeded()
+{
+	if (UWorld* World = GetWorld())
+	{
+		FTimerManager& TM = World->GetTimerManager();
+		if (!TM.IsTimerActive(BrainTimerHandle))
+		{
+			TM.SetTimer(BrainTimerHandle, this, &ABackroomsEnemyController::UpdateAIBrain, BrainUpdateInterval, true);
+		}
+	}
+}
+
 void ABackroomsEnemyController::OnPossess(APawn* InPawn)
 {
 	Super::OnPossess(InPawn);
 
 	ControlledEnemy = Cast<ABackroomsEnemy>(InPawn);
+	LastStuckCheckLoc = InPawn ? InPawn->GetActorLocation() : FVector::ZeroVector;
+	StuckTimerSeconds = 0.0f;
 
 	if (AIPerceptionComp)
 	{
@@ -64,8 +94,6 @@ void ABackroomsEnemyController::OnPossess(APawn* InPawn)
 		UMonsterEscalationComponent* Esc = ControlledEnemy->EscalationComponent;
 		Esc->OnTierEscalated.RemoveAll(this);
 		Esc->OnTierEscalated.AddDynamic(this, &ABackroomsEnemyController::HandleTierEscalated);
-		Esc->OnSoftZonePing.RemoveAll(this);
-		Esc->OnSoftZonePing.AddDynamic(this, &ABackroomsEnemyController::HandleSoftZonePing);
 		UpdatePerceptionConfig(Esc->GetCurrentTierConfig());
 	}
 
@@ -75,11 +103,9 @@ void ABackroomsEnemyController::OnPossess(APawn* InPawn)
 		return;
 	}
 
+	StartBrainTimerIfNeeded();
 	if (UWorld* World = GetWorld())
 	{
-		World->GetTimerManager().SetTimer(
-			BrainTimerHandle, this, &ABackroomsEnemyController::UpdateAIBrain, BrainUpdateInterval, true);
-		// Refresh perception listeners next tick in case player stimuli registered after OnPossess.
 		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
 		{
 			if (AIPerceptionComp)
@@ -98,6 +124,14 @@ void ABackroomsEnemyController::OnUnPossess()
 	{
 		World->GetTimerManager().ClearTimer(BrainTimerHandle);
 	}
+	if (AIPerceptionComp)
+	{
+		AIPerceptionComp->OnTargetPerceptionUpdated.RemoveAll(this);
+	}
+	if (ControlledEnemy.IsValid() && ControlledEnemy->EscalationComponent)
+	{
+		ControlledEnemy->EscalationComponent->OnTierEscalated.RemoveAll(this);
+	}
 	ControlledEnemy.Reset();
 	Super::OnUnPossess();
 }
@@ -107,6 +141,14 @@ void ABackroomsEnemyController::EndPlay(const EEndPlayReason::Type EndPlayReason
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BrainTimerHandle);
+	}
+	if (AIPerceptionComp)
+	{
+		AIPerceptionComp->OnTargetPerceptionUpdated.RemoveAll(this);
+	}
+	if (ControlledEnemy.IsValid() && ControlledEnemy->EscalationComponent)
+	{
+		ControlledEnemy->EscalationComponent->OnTierEscalated.RemoveAll(this);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -121,8 +163,9 @@ void ABackroomsEnemyController::UpdatePerceptionConfig(const FMonsterTierConfig&
 	if (SightConfig)
 	{
 		SightConfig->SightRadius = Config.SightRadius;
-		SightConfig->LoseSightRadius = FMath::Max(Config.SightRadius + 200.0f, Config.LoseSightRadius);
+		SightConfig->LoseSightRadius = FMath::Max(Config.SightRadius + 100.0f, Config.SightRadius);
 		SightConfig->PeripheralVisionAngleDegrees = Config.PeripheralVisionAngleDegrees;
+		SightConfig->SetMaxAge(0.5f);
 		SightConfig->DetectionByAffiliation.bDetectEnemies = true;
 		SightConfig->DetectionByAffiliation.bDetectNeutrals = true;
 		SightConfig->DetectionByAffiliation.bDetectFriendlies = true;
@@ -132,6 +175,7 @@ void ABackroomsEnemyController::UpdatePerceptionConfig(const FMonsterTierConfig&
 	if (HearingConfig)
 	{
 		HearingConfig->HearingRange = Config.HearingRange;
+		HearingConfig->SetMaxAge(4.0f);
 		HearingConfig->DetectionByAffiliation.bDetectEnemies = true;
 		HearingConfig->DetectionByAffiliation.bDetectNeutrals = true;
 		HearingConfig->DetectionByAffiliation.bDetectFriendlies = true;
@@ -151,23 +195,17 @@ void ABackroomsEnemyController::ResetForPlayerRespawn()
 	StopMovement();
 
 	CurrentState = EBackroomsEnemyState::Patrol;
-	bPerceptionSeesPlayer = false;
 	bCurrentlySeesPlayer = false;
-	bHasInvestigateGoal = false;
+	bHasLastSeenGoal = false;
+	bHasLastHeardGoal = false;
 	bHasActivePatrolGoal = false;
-	ChasedPlayer.Reset();
+	bInspectingSpot = false;
+	bInvestigateUsesChaseSpeed = false;
+	InspectionElapsed = 0.0f;
 	ActiveChaseMoveTarget.Reset();
 	ActiveLocationMoveGoal = FVector(BIG_NUMBER);
-	PredictiveSearchQueue.Empty();
-	TimeSinceLastSight = 0.0f;
-	LastKnownTargetLocation = FVector::ZeroVector;
-	LastKnownPlayerVelocity = FVector::ZeroVector;
-	InvestigateLocation = FVector::ZeroVector;
-
-	if (const UWorld* World = GetWorld())
-	{
-		PostRespawnGraceUntilTime = World->GetTimeSeconds() + 8.0;
-	}
+	LastSeenLocation = FVector::ZeroVector;
+	LastHeardLocation = FVector::ZeroVector;
 
 	if (AIPerceptionComp)
 	{
@@ -177,6 +215,7 @@ void ABackroomsEnemyController::ResetForPlayerRespawn()
 	if (ABackroomsEnemy* Enemy = ControlledEnemy.Get())
 	{
 		Enemy->ResetAttackAndLungeState();
+		Enemy->SetMovementModeState(false, 1.0f, false);
 	}
 
 	ChooseNextPatrolPoint();
@@ -188,15 +227,14 @@ void ABackroomsEnemyController::EnterPostKillStand(const FVector& VictimLocation
 
 	CurrentState = EBackroomsEnemyState::PostKillLoom;
 	PostKillVictimLocation = VictimLocation;
-	bPerceptionSeesPlayer = false;
 	bCurrentlySeesPlayer = false;
-	bHasInvestigateGoal = false;
+	bHasLastSeenGoal = false;
+	bHasLastHeardGoal = false;
 	bHasActivePatrolGoal = false;
-	ChasedPlayer.Reset();
+	bInspectingSpot = false;
+	bInvestigateUsesChaseSpeed = false;
 	ActiveChaseMoveTarget.Reset();
 	ActiveLocationMoveGoal = FVector(BIG_NUMBER);
-	PredictiveSearchQueue.Empty();
-	TimeSinceLastSight = 0.0f;
 
 	if (ABackroomsEnemy* Enemy = ControlledEnemy.Get())
 	{
@@ -212,30 +250,45 @@ void ABackroomsEnemyController::EnterPostKillStand(const FVector& VictimLocation
 	UE_LOG(LogBackrooms, Log, TEXT("Enemy entered PostKillLoom standing over victim at %s"), *VictimLocation.ToCompactString());
 }
 
-void ABackroomsEnemyController::HandleSoftZonePing(FVector PingLocation)
+void ABackroomsEnemyController::SetMenuFrozen(bool bFrozen)
 {
-	if (CurrentState == EBackroomsEnemyState::PostKillLoom
-		|| bCurrentlySeesPlayer
-		|| CurrentState == EBackroomsEnemyState::Chase
-		|| CurrentState == EBackroomsEnemyState::Attack
-		|| CurrentState == EBackroomsEnemyState::PredictiveSearch)
+	bMenuFrozen = bFrozen;
+	if (bMenuFrozen)
 	{
-		return;
+		StopMovement();
+		bCurrentlySeesPlayer = false;
+		bHasLastSeenGoal = false;
+		bHasLastHeardGoal = false;
+		bHasActivePatrolGoal = false;
+		bInspectingSpot = false;
+		ActiveChaseMoveTarget.Reset();
+		ActiveLocationMoveGoal = FVector(BIG_NUMBER);
+		if (AIPerceptionComp)
+		{
+			AIPerceptionComp->ForgetAll();
+		}
+		if (ABackroomsEnemy* Enemy = ControlledEnemy.Get())
+		{
+			if (UCharacterMovementComponent* MoveComp = Enemy->GetCharacterMovement())
+			{
+				MoveComp->StopMovementImmediately();
+				MoveComp->Velocity = FVector::ZeroVector;
+			}
+			Enemy->ResetAttackAndLungeState();
+			Enemy->SetMovementModeState(false, 1.0f, false);
+		}
 	}
-
-	InvestigateLocation = PingLocation;
-	bHasInvestigateGoal = true;
-	CurrentState = EBackroomsEnemyState::Investigate;
-	if (ControlledEnemy.IsValid())
+	else
 	{
-		ControlledEnemy->SetMovementModeState(false, 1.0f, false);
+		CurrentState = EBackroomsEnemyState::Patrol;
+		bHasActivePatrolGoal = false;
+		ChooseNextPatrolPoint();
 	}
-	IssueMoveToLocationIfNeeded(InvestigateLocation, AcceptanceRadius, true);
 }
 
 void ABackroomsEnemyController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
 {
-	if (CurrentState == EBackroomsEnemyState::PostKillLoom)
+	if (bMenuFrozen || CurrentState == EBackroomsEnemyState::PostKillLoom)
 	{
 		return;
 	}
@@ -250,69 +303,47 @@ void ABackroomsEnemyController::HandleTargetPerceptionUpdated(AActor* Actor, FAI
 	{
 		if (BackroomsPlayer->IsDyingOrRespawning() || BackroomsPlayer->IsDefeated())
 		{
-			bPerceptionSeesPlayer = false;
 			bCurrentlySeesPlayer = false;
 			return;
 		}
 	}
 
-	const FAISenseID SightID = UAISense::GetSenseID<UAISense_Sight>();
 	const FAISenseID HearingID = UAISense::GetSenseID<UAISense_Hearing>();
-
-	if (Stimulus.Type == SightID)
+	// Sight state is strictly governed by CheckDirectLineOfSight inside UpdateAIBrain — never stale UAISense_Sight callbacks.
+	if (Stimulus.Type == HearingID && Stimulus.WasSuccessfullySensed())
 	{
-		if (Stimulus.WasSuccessfullySensed())
-		{
-			const bool bFreshLockFromNonChase = !bCurrentlySeesPlayer
-				&& (CurrentState == EBackroomsEnemyState::Patrol || CurrentState == EBackroomsEnemyState::Investigate || CurrentState == EBackroomsEnemyState::PredictiveSearch);
-			bPerceptionSeesPlayer = true;
-			bCurrentlySeesPlayer = true;
-			ChasedPlayer = Player;
-			PredictiveSearchQueue.Empty();
-			TimeSinceLastSight = 0.0f;
-			LastKnownTargetLocation = Player->GetActorLocation();
-			LastKnownPlayerVelocity = Player->GetVelocity();
-			CurrentState = EBackroomsEnemyState::Chase;
-
-			if (ControlledEnemy.IsValid())
-			{
-				ControlledEnemy->SetMovementModeState(true, 1.0f, true);
-				if (bFreshLockFromNonChase && ControlledEnemy->EscalationComponent)
-				{
-					ControlledEnemy->EscalationComponent->TryTriggerLOSLunge();
-				}
-			}
-			IssueMoveToActorIfNeeded(Player, 25.0f);
-		}
-		else
-		{
-			bPerceptionSeesPlayer = false;
-			float Dist2D = 0.0f;
-			float AngleDeg = 0.0f;
-			// Do not drop sight if authoritative 2-point direct LOS still sees the player.
-			if (!CheckDirectLineOfSight(Player, Dist2D, AngleDeg))
-			{
-				bCurrentlySeesPlayer = false;
-				LastKnownTargetLocation = Stimulus.StimulusLocation;
-				LastKnownPlayerVelocity = Player->GetVelocity();
-				ActiveChaseMoveTarget.Reset();
-			}
-		}
-	}
-	else if (Stimulus.Type == HearingID && Stimulus.WasSuccessfullySensed())
-	{
+		// Hearing only sets a static LastHeardLocation for investigation: never sets bCurrentlySeesPlayer,
+		// never triggers fear camera shake / spotted heartbeat peak, and never calls MoveToActor(Player).
 		if (!bCurrentlySeesPlayer && CurrentState != EBackroomsEnemyState::Chase && CurrentState != EBackroomsEnemyState::Attack)
 		{
-			InvestigateLocation = Stimulus.StimulusLocation;
-			bHasInvestigateGoal = true;
+			LastHeardLocation = ProjectToNavOrSelf(Stimulus.StimulusLocation);
+			bHasLastHeardGoal = true;
+			bInspectingSpot = false;
+			bInvestigateUsesChaseSpeed = false;
 			CurrentState = EBackroomsEnemyState::Investigate;
 			if (ControlledEnemy.IsValid())
 			{
 				ControlledEnemy->SetMovementModeState(false, 1.0f, false);
 			}
-			IssueMoveToLocationIfNeeded(InvestigateLocation, AcceptanceRadius, false);
+			IssueMoveToLocationIfNeeded(LastHeardLocation, AcceptanceRadius, true);
 		}
 	}
+}
+
+FVector ABackroomsEnemyController::ProjectToNavOrSelf(const FVector& WorldLoc) const
+{
+	if (UWorld* World = GetWorld())
+	{
+		if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+		{
+			FNavLocation OutNav;
+			if (NavSys->ProjectPointToNavigation(WorldLoc, OutNav, FVector(250.0f, 250.0f, 260.0f)))
+			{
+				return OutNav.Location;
+			}
+		}
+	}
+	return WorldLoc;
 }
 
 void ABackroomsEnemyController::IssueMoveToActorIfNeeded(AActor* Target, float AcceptRadius)
@@ -327,8 +358,27 @@ void ABackroomsEnemyController::IssueMoveToActorIfNeeded(AActor* Target, float A
 	}
 	ActiveChaseMoveTarget = Target;
 	ActiveLocationMoveGoal = FVector(BIG_NUMBER);
-	// bStopOnOverlap=true, bUsePathfinding=true, bCanStrafe=false, FilterClass=nullptr, bAllowPartialPath=true
-	MoveToActor(Target, AcceptRadius, true, true, false, nullptr, true);
+	const EPathFollowingRequestResult::Type ReqResult = MoveToActor(Target, AcceptRadius, true, true, false, nullptr, true);
+	auto ResultName = [](EPathFollowingRequestResult::Type R) -> const TCHAR*
+	{
+		switch (R)
+		{
+		case EPathFollowingRequestResult::Failed: return TEXT("Failed");
+		case EPathFollowingRequestResult::AlreadyAtGoal: return TEXT("AlreadyAtGoal");
+		case EPathFollowingRequestResult::RequestSuccessful: return TEXT("RequestSuccessful");
+		default: return TEXT("Unknown");
+		}
+	};
+	LastMoveResultStr = ResultName(ReqResult);
+
+	if (ReqResult == EPathFollowingRequestResult::Failed)
+	{
+		const FVector ProjLoc = ProjectToNavOrSelf(Target->GetActorLocation());
+		ActiveChaseMoveTarget.Reset();
+		ActiveLocationMoveGoal = ProjLoc;
+		const EPathFollowingRequestResult::Type FallbackRes = MoveToLocation(ProjLoc, AcceptRadius, true, true, true, false, nullptr, true);
+		LastMoveResultStr = FString::Printf(TEXT("ActorFailed->Proj:%s"), ResultName(FallbackRes));
+	}
 }
 
 void ABackroomsEnemyController::IssueMoveToLocationIfNeeded(const FVector& Goal, float AcceptRadius, bool bForce)
@@ -339,8 +389,14 @@ void ABackroomsEnemyController::IssueMoveToLocationIfNeeded(const FVector& Goal,
 	}
 	ActiveChaseMoveTarget.Reset();
 	ActiveLocationMoveGoal = Goal;
-	// bStopOnOverlap=true, bUsePathfinding=true, bProjectDestinationToNavigation=true, bCanStrafe=false, FilterClass=nullptr, bAllowPartialPath=true
-	MoveToLocation(Goal, AcceptRadius, true, true, true, false, nullptr, true);
+	const EPathFollowingRequestResult::Type ReqResult = MoveToLocation(Goal, AcceptRadius, true, true, true, false, nullptr, true);
+	switch (ReqResult)
+	{
+	case EPathFollowingRequestResult::Failed: LastMoveResultStr = TEXT("Loc:Failed"); break;
+	case EPathFollowingRequestResult::AlreadyAtGoal: LastMoveResultStr = TEXT("Loc:AlreadyAtGoal"); break;
+	case EPathFollowingRequestResult::RequestSuccessful: LastMoveResultStr = TEXT("Loc:OK"); break;
+	default: LastMoveResultStr = TEXT("Loc:Unknown"); break;
+	}
 }
 
 bool ABackroomsEnemyController::CheckDirectLineOfSight(const ACharacter* Player, float& OutDist2D, float& OutAngleDeg) const
@@ -386,7 +442,7 @@ bool ABackroomsEnemyController::CheckDirectLineOfSight(const ACharacter* Player,
 		return false;
 	}
 
-	// Cone check + 360 deg close-proximity awareness within 280 cm.
+	// Cone check; even within 280 cm close awareness, visibility raycasts below remain strictly mandatory.
 	constexpr float CloseAwarenessRadius = 280.0f;
 	if (OutAngleDeg > HalfFOVDeg && OutDist2D > CloseAwarenessRadius)
 	{
@@ -407,10 +463,10 @@ bool ABackroomsEnemyController::CheckDirectLineOfSight(const ACharacter* Player,
 		}
 	}
 
-	// 2-point visibility check: Player head (+60 Z) and chest (+10 Z).
+	// Dynamic live-pose 2-point visibility check: actual eye location (drops when crouched!) and live capsule center.
 	const FVector TargetPoints[2] = {
-		PlayerLoc + FVector(0.0f, 0.0f, 60.0f),
-		PlayerLoc + FVector(0.0f, 0.0f, 10.0f)
+		Player->GetPawnViewLocation(),
+		PlayerLoc
 	};
 
 	for (const FVector& TargetPt : TargetPoints)
@@ -424,6 +480,72 @@ bool ABackroomsEnemyController::CheckDirectLineOfSight(const ACharacter* Player,
 	return false;
 }
 
+void ABackroomsEnemyController::EnterInvestigateLastSeen(const FVector& StaticLocation, bool bUseChaseSpeed)
+{
+	// Immediately abort any live MoveToActor(Player) path so UE5 stops tracking behind walls.
+	StopMovement();
+	ActiveChaseMoveTarget.Reset();
+	ActiveLocationMoveGoal = FVector(BIG_NUMBER);
+
+	LastSeenLocation = ProjectToNavOrSelf(StaticLocation);
+	bHasLastSeenGoal = true;
+	bInspectingSpot = false;
+	bInvestigateUsesChaseSpeed = bUseChaseSpeed;
+	InspectionElapsed = 0.0f;
+	CurrentState = EBackroomsEnemyState::InvestigateLastSeen;
+
+	if (ABackroomsEnemy* Enemy = ControlledEnemy.Get())
+	{
+		Enemy->SetMovementModeState(bUseChaseSpeed, bUseChaseSpeed ? 0.92f : 1.0f, bUseChaseSpeed);
+	}
+	IssueMoveToLocationIfNeeded(LastSeenLocation, AcceptanceRadius, true);
+	UE_LOG(LogBackrooms, Log, TEXT("LOS lost -> InvestigateLastSeen static point %s"), *LastSeenLocation.ToCompactString());
+}
+
+void ABackroomsEnemyController::BeginSpotInspection()
+{
+	StopMovement();
+	ActiveChaseMoveTarget.Reset();
+	ActiveLocationMoveGoal = FVector(BIG_NUMBER);
+
+	bInspectingSpot = true;
+	InspectionElapsed = 0.0f;
+	InspectionDuration = FMath::FRandRange(SpotInspectionMinSeconds, FMath::Max(SpotInspectionMinSeconds, SpotInspectionMaxSeconds));
+	if (const ABackroomsEnemy* Enemy = ControlledEnemy.Get())
+	{
+		InspectionBaseYaw = Enemy->GetActorRotation().Yaw;
+	}
+}
+
+void ABackroomsEnemyController::StepSpotInspection()
+{
+	ABackroomsEnemy* Enemy = ControlledEnemy.Get();
+	if (!Enemy)
+	{
+		return;
+	}
+
+	InspectionElapsed += BrainUpdateInterval;
+	if (InspectionElapsed >= InspectionDuration)
+	{
+		bInspectingSpot = false;
+		bHasLastSeenGoal = false;
+		bHasLastHeardGoal = false;
+		bInvestigateUsesChaseSpeed = false;
+		CurrentState = EBackroomsEnemyState::Patrol;
+		Enemy->SetMovementModeState(false, 1.0f, false);
+		ChooseNextPatrolPoint();
+		return;
+	}
+
+	// Smooth timer-driven yaw scan (+/-55 deg) with zero Actor Tick.
+	const float Phase = (InspectionElapsed / FMath::Max(0.5f, InspectionDuration)) * TWO_PI;
+	const float TargetYaw = InspectionBaseYaw + FMath::Sin(Phase) * SpotInspectionYawAmplitudeDeg;
+	const FRotator DesiredRot(0.0f, TargetYaw, 0.0f);
+	Enemy->SetActorRotation(FMath::RInterpTo(Enemy->GetActorRotation(), DesiredRot, BrainUpdateInterval, 6.0f));
+	Enemy->SetMovementModeState(false, 1.0f, false);
+}
+
 void ABackroomsEnemyController::UpdateAIBrain()
 {
 	ABackroomsEnemy* Enemy = ControlledEnemy.Get();
@@ -432,7 +554,23 @@ void ABackroomsEnemyController::UpdateAIBrain()
 		return;
 	}
 
-	// Hold firmly in place looming over the fallen victim until CompleteRespawn() releases via ResetForPlayerRespawn().
+	if (bMenuFrozen)
+	{
+		if (GetMoveStatus() != EPathFollowingStatus::Idle)
+		{
+			StopMovement();
+		}
+		if (UCharacterMovementComponent* MoveComp = Enemy->GetCharacterMovement())
+		{
+			if (!MoveComp->Velocity.IsNearlyZero())
+			{
+				MoveComp->StopMovementImmediately();
+			}
+		}
+		Enemy->SetMovementModeState(false, 1.0f, false);
+		return;
+	}
+
 	if (CurrentState == EBackroomsEnemyState::PostKillLoom)
 	{
 		if (GetMoveStatus() != EPathFollowingStatus::Idle)
@@ -460,49 +598,38 @@ void ABackroomsEnemyController::UpdateAIBrain()
 	const bool bPlayerUnavailable = BackroomsPlayer && (BackroomsPlayer->IsDyingOrRespawning() || BackroomsPlayer->IsDefeated());
 	const bool bHasPlayer = IsValid(Player) && !bPlayerUnavailable;
 
-	if (bPlayerUnavailable && (bCurrentlySeesPlayer || CurrentState == EBackroomsEnemyState::Chase || CurrentState == EBackroomsEnemyState::Attack || CurrentState == EBackroomsEnemyState::PredictiveSearch))
+	if (bPlayerUnavailable && (bCurrentlySeesPlayer || CurrentState == EBackroomsEnemyState::Chase || CurrentState == EBackroomsEnemyState::Attack || CurrentState == EBackroomsEnemyState::InvestigateLastSeen))
 	{
 		ResetForPlayerRespawn();
 		return;
 	}
 
-	// Authoritative direct LOS check inside the 0.08s brain timer (independent of edge-triggered AIPerception callbacks).
+	// STRICT AUTHORITATIVE DIRECT LOS GATE:
+	// If all rays are blocked by walls, bCurrentlySeesPlayer flips false IMMEDIATELY (zero grace, zero stale perception).
+	const bool bWasSeeingPlayer = bCurrentlySeesPlayer;
+	bool bDirectLOS = false;
 	if (bHasPlayer)
 	{
 		float DirectDist2D = 0.0f;
 		float DirectAngleDeg = 0.0f;
-		const bool bDirectLOS = CheckDirectLineOfSight(Player, DirectDist2D, DirectAngleDeg);
-		if (bDirectLOS)
-		{
-			const bool bFreshLockFromNonChase = !bCurrentlySeesPlayer
-				&& (CurrentState == EBackroomsEnemyState::Patrol || CurrentState == EBackroomsEnemyState::Investigate || CurrentState == EBackroomsEnemyState::PredictiveSearch);
-			bCurrentlySeesPlayer = true;
-			ChasedPlayer = Player;
-			PredictiveSearchQueue.Empty();
-			TimeSinceLastSight = 0.0f;
-			LastKnownTargetLocation = Player->GetActorLocation();
-			LastKnownPlayerVelocity = Player->GetVelocity();
-			if (bFreshLockFromNonChase && Enemy->EscalationComponent)
-			{
-				Enemy->EscalationComponent->TryTriggerLOSLunge();
-			}
-		}
-		else if (!bPerceptionSeesPlayer)
-		{
-			bCurrentlySeesPlayer = false;
-		}
+		bDirectLOS = CheckDirectLineOfSight(Player, DirectDist2D, DirectAngleDeg);
 	}
-	else
-	{
-		bPerceptionSeesPlayer = false;
-		bCurrentlySeesPlayer = false;
-	}
+	bCurrentlySeesPlayer = bDirectLOS;
 
 	if (bCurrentlySeesPlayer && bHasPlayer)
 	{
-		LastKnownTargetLocation = Player->GetActorLocation();
-		LastKnownPlayerVelocity = Player->GetVelocity();
-		TimeSinceLastSight = 0.0f;
+		const bool bFreshLock = !bWasSeeingPlayer
+			&& (CurrentState != EBackroomsEnemyState::Chase && CurrentState != EBackroomsEnemyState::Attack);
+
+		bInspectingSpot = false;
+		bHasLastHeardGoal = false;
+		LastSeenLocation = ProjectToNavOrSelf(Player->GetActorLocation());
+		bHasLastSeenGoal = true;
+
+		if (bFreshLock && Enemy->EscalationComponent)
+		{
+			Enemy->EscalationComponent->TryTriggerLOSLunge();
+		}
 
 		const float Dist2D = FVector::Dist2D(Enemy->GetActorLocation(), Player->GetActorLocation());
 		const float DeltaZ = FMath::Abs(Player->GetActorLocation().Z - Enemy->GetActorLocation().Z);
@@ -516,8 +643,7 @@ void ABackroomsEnemyController::UpdateAIBrain()
 			if (!ToPlayer.IsNearlyZero())
 			{
 				const FRotator DesiredYaw(0.0f, ToPlayer.Rotation().Yaw, 0.0f);
-				const FRotator SmoothRot = FMath::RInterpTo(Enemy->GetActorRotation(), DesiredYaw, BrainUpdateInterval, 14.0f);
-				Enemy->SetActorRotation(SmoothRot);
+				Enemy->SetActorRotation(FMath::RInterpTo(Enemy->GetActorRotation(), DesiredYaw, BrainUpdateInterval, 14.0f));
 			}
 			Enemy->PerformAttack(Player);
 			return;
@@ -529,130 +655,65 @@ void ABackroomsEnemyController::UpdateAIBrain()
 		return;
 	}
 
+	// Exact frame LOS breaks: IMMEDIATELY abort MoveToActor(Player) and go to static LastSeenLocation.
 	if (CurrentState == EBackroomsEnemyState::Chase || CurrentState == EBackroomsEnemyState::Attack)
 	{
-		TimeSinceLastSight += BrainUpdateInterval;
-		Enemy->SetMovementModeState(true, 1.0f, true);
-		IssueMoveToLocationIfNeeded(LastKnownTargetLocation, AcceptanceRadius, false);
-		if (TimeSinceLastSight >= LoseSightGraceSeconds)
-		{
-			BeginPredictiveSearch(LastKnownTargetLocation, LastKnownPlayerVelocity);
-		}
+		EnterInvestigateLastSeen(LastSeenLocation, true);
 		return;
 	}
 
-	if (CurrentState == EBackroomsEnemyState::PredictiveSearch)
+	// InvestigateLastSeen (from LOS break) or Investigate (from static hearing stimulus)
+	if (CurrentState == EBackroomsEnemyState::InvestigateLastSeen || CurrentState == EBackroomsEnemyState::Investigate)
 	{
-		Enemy->SetMovementModeState(true, 0.85f, true);
-		if (GetMoveStatus() == EPathFollowingStatus::Idle || FVector::Dist2D(Enemy->GetActorLocation(), ActiveLocationMoveGoal) <= AcceptanceRadius + 40.0f)
+		if (bInspectingSpot)
 		{
-			AdvancePredictiveSearch();
+			StepSpotInspection();
+			return;
+		}
+
+		const bool bUseLastSeen = (CurrentState == EBackroomsEnemyState::InvestigateLastSeen);
+		const bool bHasGoal = bUseLastSeen ? bHasLastSeenGoal : bHasLastHeardGoal;
+		const FVector Goal = bUseLastSeen ? LastSeenLocation : LastHeardLocation;
+
+		Enemy->SetMovementModeState(bInvestigateUsesChaseSpeed, bInvestigateUsesChaseSpeed ? 0.92f : 1.0f, bInvestigateUsesChaseSpeed);
+		const float DistToGoal = FVector::Dist2D(Enemy->GetActorLocation(), Goal);
+		if (!bHasGoal || DistToGoal <= 130.0f || GetMoveStatus() == EPathFollowingStatus::Idle)
+		{
+			BeginSpotInspection();
 		}
 		return;
 	}
 
-	if (CurrentState == EBackroomsEnemyState::Investigate)
-	{
-		Enemy->SetMovementModeState(false, 1.0f, false);
-		const float DistToGoal = FVector::Dist2D(Enemy->GetActorLocation(), InvestigateLocation);
-		if (!bHasInvestigateGoal || DistToGoal <= AcceptanceRadius + 30.0f || GetMoveStatus() == EPathFollowingStatus::Idle)
-		{
-			bHasInvestigateGoal = false;
-			CurrentState = EBackroomsEnemyState::Patrol;
-			ChooseNextPatrolPoint();
-		}
-		return;
-	}
-
-	// Patrol state
+	// Unbiased map-wide Patrol
 	Enemy->SetMovementModeState(false, 1.0f, false);
 	if (!bHasActivePatrolGoal || GetMoveStatus() == EPathFollowingStatus::Idle)
 	{
 		ChooseNextPatrolPoint();
 	}
-}
 
-void ABackroomsEnemyController::BeginPredictiveSearch(const FVector& Origin, const FVector& LastVel)
-{
-	PredictiveSearchQueue.Empty();
-	CurrentState = EBackroomsEnemyState::PredictiveSearch;
-
-	ABackroomsEnemy* Enemy = ControlledEnemy.Get();
-	UWorld* World = GetWorld();
-	UNavigationSystemV1* NavSys = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
-	if (!Enemy || !NavSys)
+	// Throttled stuck-detection diagnostic warning (> 2s stationary while moving).
+	if (CurrentState != EBackroomsEnemyState::Attack && CurrentState != EBackroomsEnemyState::PostKillLoom && !bInspectingSpot)
 	{
-		CurrentState = EBackroomsEnemyState::Patrol;
-		ChooseNextPatrolPoint();
-		return;
-	}
-
-	// 1. Overshoot corner cut-off point along player's last heading.
-	FVector Dir = LastVel.GetSafeNormal2D();
-	if (Dir.IsNearlyZero())
-	{
-		Dir = (Origin - Enemy->GetActorLocation()).GetSafeNormal2D();
-	}
-	if (Dir.IsNearlyZero())
-	{
-		Dir = Enemy->GetActorForwardVector().GetSafeNormal2D();
-	}
-
-	const FVector OvershootCandidate = Origin + Dir * PredictiveOvershootDistance;
-	FNavLocation NavLoc;
-	FVector Anchor = Origin;
-	if (NavSys->ProjectPointToNavigation(OvershootCandidate, NavLoc, FVector(220.0f, 220.0f, 240.0f)))
-	{
-		PredictiveSearchQueue.Add(NavLoc.Location);
-		Anchor = NavLoc.Location;
-	}
-	else if (NavSys->ProjectPointToNavigation(Origin, NavLoc, FVector(220.0f, 220.0f, 240.0f)))
-	{
-		PredictiveSearchQueue.Add(NavLoc.Location);
-		Anchor = NavLoc.Location;
-	}
-
-	// 2. Two nearby navigable flanking points (500-900 cm radius).
-	for (int32 FlankIdx = 0; FlankIdx < 2; ++FlankIdx)
-	{
-		const float SideSign = (FlankIdx == 0) ? 1.0f : -1.0f;
-		const float YawAngle = SideSign * FMath::FRandRange(55.0f, 115.0f);
-		const float Radius = FMath::FRandRange(500.0f, 900.0f);
-		const FVector FlankDir = Dir.RotateAngleAxis(YawAngle, FVector::UpVector);
-		const FVector FlankCandidate = Anchor + FlankDir * Radius;
-		if (NavSys->ProjectPointToNavigation(FlankCandidate, NavLoc, FVector(220.0f, 220.0f, 240.0f)))
+		const float Moved2D = FVector::Dist2D(Enemy->GetActorLocation(), LastStuckCheckLoc);
+		if (Moved2D < 12.0f && Enemy->GetVelocity().Size2D() < 10.0f)
 		{
-			PredictiveSearchQueue.Add(NavLoc.Location);
+			StuckTimerSeconds += BrainUpdateInterval;
+			if (const UWorld* World = GetWorld())
+			{
+				const double Now = World->GetTimeSeconds();
+				if (StuckTimerSeconds >= 2.0f && (Now - LastStuckWarnTime) >= 3.0)
+				{
+					LastStuckWarnTime = Now;
+					UE_LOG(LogBackrooms, Warning, TEXT("Enemy stuck %.1fs -> %s"), StuckTimerSeconds, *BuildDiagnosticSnapshot(Player));
+				}
+			}
 		}
-		else if (NavSys->GetRandomReachablePointInRadius(Anchor, 900.0f, NavLoc))
+		else
 		{
-			PredictiveSearchQueue.Add(NavLoc.Location);
+			StuckTimerSeconds = 0.0f;
+			LastStuckCheckLoc = Enemy->GetActorLocation();
 		}
 	}
-
-	UE_LOG(LogBackrooms, Log, TEXT("PredictiveSearch started with %d waypoints (Overshoot=%s)"),
-		PredictiveSearchQueue.Num(), *Anchor.ToCompactString());
-
-	Enemy->SetMovementModeState(true, 0.85f, true);
-	AdvancePredictiveSearch();
-}
-
-void ABackroomsEnemyController::AdvancePredictiveSearch()
-{
-	if (PredictiveSearchQueue.Num() == 0)
-	{
-		CurrentState = EBackroomsEnemyState::Patrol;
-		if (ABackroomsEnemy* Enemy = ControlledEnemy.Get())
-		{
-			Enemy->SetMovementModeState(false, 1.0f, false);
-		}
-		ChooseNextPatrolPoint();
-		return;
-	}
-
-	const FVector NextGoal = PredictiveSearchQueue[0];
-	PredictiveSearchQueue.RemoveAt(0);
-	IssueMoveToLocationIfNeeded(NextGoal, AcceptanceRadius, true);
 }
 
 void ABackroomsEnemyController::ChooseNextPatrolPoint()
@@ -664,9 +725,7 @@ void ABackroomsEnemyController::ChooseNextPatrolPoint()
 		return;
 	}
 
-	++PatrolLegCounter;
-
-	// Tier 2+: periodically inject the Photo Frame Hub room into patrol waypoints.
+	// Tier 2+: static Photo Frame Hub landmark check (never uses live player coordinates).
 	if (Enemy->EscalationComponent && Enemy->EscalationComponent->ShouldIncludeHubInPatrol())
 	{
 		if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
@@ -674,10 +733,9 @@ void ABackroomsEnemyController::ChooseNextPatrolPoint()
 			FVector HubLoc;
 			if (Manager->GetRegisteredHubLocation(HubLoc) && FMath::FRand() < HubPatrolChance)
 			{
-				CurrentPatrolGoal = HubLoc;
+				CurrentPatrolGoal = ProjectToNavOrSelf(HubLoc);
 				bHasActivePatrolGoal = true;
 				IssueMoveToLocationIfNeeded(CurrentPatrolGoal, AcceptanceRadius + 60.0f, true);
-				UE_LOG(LogBackrooms, Verbose, TEXT("Tier 2+ Patrol injecting Photo Frame Hub at %s"), *HubLoc.ToString());
 				return;
 			}
 		}
@@ -689,34 +747,7 @@ void ABackroomsEnemyController::ChooseNextPatrolPoint()
 		return;
 	}
 
-	// Smarter Active Hunting: every 2nd patrol leg biases into a 1400-2800 cm ring around the player
-	// (respects post-respawn grace bubble and never picks exact player coordinates).
-	if (PatrolLegCounter % 2 == 0 && World->GetTimeSeconds() >= PostRespawnGraceUntilTime)
-	{
-		if (const ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
-		{
-			if (!Player->IsDyingOrRespawning() && !Player->IsDefeated())
-			{
-				const FVector PlayerLoc = Player->GetActorLocation();
-				for (int32 Attempt = 0; Attempt < 10; ++Attempt)
-				{
-					const float Angle = FMath::FRandRange(0.0f, TWO_PI);
-					const float Radius = FMath::FRandRange(1400.0f, 2800.0f);
-					const FVector Candidate = PlayerLoc + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.0f);
-					FNavLocation RingNav;
-					if (NavSys->ProjectPointToNavigation(Candidate, RingNav, FVector(220.0f, 220.0f, 260.0f))
-						&& FVector::Dist2D(RingNav.Location, PlayerLoc) >= 1350.0f)
-					{
-						CurrentPatrolGoal = RingNav.Location;
-						bHasActivePatrolGoal = true;
-						IssueMoveToLocationIfNeeded(CurrentPatrolGoal, AcceptanceRadius, true);
-						return;
-					}
-				}
-			}
-		}
-	}
-
+	// Strictly unbiased map-wide random patrol point (player-ring bias removed completely).
 	FNavLocation NavLoc;
 	if (NavSys->GetRandomReachablePointInRadius(Enemy->GetActorLocation(), PatrolRadius, NavLoc))
 	{
@@ -726,13 +757,71 @@ void ABackroomsEnemyController::ChooseNextPatrolPoint()
 	}
 }
 
-bool ABackroomsEnemyController::IsValidNavTarget(const FVector& Loc) const
+FString ABackroomsEnemyController::BuildDiagnosticSnapshot(const ACharacter* Player) const
 {
-	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-	if (!NavSys)
+	const ABackroomsEnemy* Enemy = ControlledEnemy.Get();
+	UWorld* World = GetWorld();
+	UNavigationSystemV1* NavSys = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+	bool bNavDataValid = false;
+	bool bEnemyOnNav = false;
+	bool bPlayerOnNav = false;
+	if (NavSys && Enemy)
 	{
-		return false;
+		const FNavAgentProperties& Props = Enemy->GetNavAgentPropertiesRef();
+		const ANavigationData* NavData = NavSys->GetNavDataForProps(Props, Enemy->GetActorLocation());
+		bNavDataValid = (NavData != nullptr);
+		FNavLocation OutLoc;
+		bEnemyOnNav = NavSys->ProjectPointToNavigation(Enemy->GetActorLocation(), OutLoc, FVector(120.0f, 120.0f, 220.0f), &Props);
+		if (IsValid(Player))
+		{
+			bPlayerOnNav = NavSys->ProjectPointToNavigation(Player->GetActorLocation(), OutLoc, FVector(120.0f, 120.0f, 220.0f), &Props);
+		}
 	}
-	FNavLocation Out;
-	return NavSys->ProjectPointToNavigation(Loc, Out, FVector(120.0f, 120.0f, 200.0f));
+
+	const TCHAR* StateStr = TEXT("Unknown");
+	switch (CurrentState)
+	{
+	case EBackroomsEnemyState::Patrol: StateStr = TEXT("Patrol"); break;
+	case EBackroomsEnemyState::Investigate: StateStr = TEXT("Investigate"); break;
+	case EBackroomsEnemyState::InvestigateLastSeen: StateStr = bInspectingSpot ? TEXT("InspectLastSeen") : TEXT("InvestigateLastSeen"); break;
+	case EBackroomsEnemyState::Chase: StateStr = TEXT("Chase"); break;
+	case EBackroomsEnemyState::Attack: StateStr = TEXT("Attack"); break;
+	case EBackroomsEnemyState::PostKillLoom: StateStr = TEXT("PostKillLoom"); break;
+	default: break;
+	}
+	const TCHAR* MoveStr = TEXT("Unknown");
+	switch (GetMoveStatus())
+	{
+	case EPathFollowingStatus::Idle: MoveStr = TEXT("Idle"); break;
+	case EPathFollowingStatus::Waiting: MoveStr = TEXT("Waiting"); break;
+	case EPathFollowingStatus::Paused: MoveStr = TEXT("Paused"); break;
+	case EPathFollowingStatus::Moving: MoveStr = TEXT("Moving"); break;
+	default: break;
+	}
+
+	float MaxWalk = 0.0f;
+	int32 MoveMode = -1;
+	float CurSpeed = 0.0f;
+	float Dist2D = -1.0f;
+	float AngleDeg = -1.0f;
+	bool bDirectLOS = false;
+	if (Enemy)
+	{
+		CurSpeed = Enemy->GetVelocity().Size2D();
+		if (const UCharacterMovementComponent* CMC = Enemy->GetCharacterMovement())
+		{
+			MaxWalk = CMC->MaxWalkSpeed;
+			MoveMode = static_cast<int32>(CMC->MovementMode);
+		}
+		if (IsValid(Player))
+		{
+			bDirectLOS = CheckDirectLineOfSight(Player, Dist2D, AngleDeg);
+		}
+	}
+
+	return FString::Printf(
+		TEXT("[AI] Ctrl=1 | NavData=%d | EnemyOnNav=%d | PlayerOnNav=%d | State=%s | Move=%s | LastReq=%s | MaxWalk=%.0f | Mode=%d | Speed=%.0f | Sees=%d | DirectLOS=%d | Dist=%.0f | Angle=%.1f"),
+		bNavDataValid ? 1 : 0, bEnemyOnNav ? 1 : 0, bPlayerOnNav ? 1 : 0,
+		StateStr, MoveStr, *LastMoveResultStr, MaxWalk, MoveMode, CurSpeed,
+		bCurrentlySeesPlayer ? 1 : 0, bDirectLOS ? 1 : 0, Dist2D, AngleDeg);
 }

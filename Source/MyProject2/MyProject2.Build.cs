@@ -19,9 +19,20 @@ public class MyProject2 : ModuleRules
 			"AIModule",
 			"NavigationSystem",
 			"GameplayTasks",
-			"PhysicsCore"
+			"PhysicsCore",
+			"MoviePlayer"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });
+
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[]
+			{
+				"UnrealEd",
+				"Kismet",
+				"BlueprintGraph"
+			});
+		}
 	}
 }

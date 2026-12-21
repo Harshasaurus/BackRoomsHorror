@@ -33,18 +33,27 @@ void AHorrorEventDirector::BeginPlay()
 	{
 		Manager->RegisterActiveEventDirector(this);
 		CurrentThreatTier = Manager->GetCurrentThreatTier();
+		Manager->OnThreatTierChanged.RemoveAll(this);
 		Manager->OnThreatTierChanged.AddDynamic(this, &AHorrorEventDirector::HandleThreatTierChanged);
 	}
 
 	if (bAutoStartOnBeginPlay)
 	{
-		StartDirector();
+		const ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this);
+		if (Manager && Manager->IsGameplayStarted())
+		{
+			StartDirector();
+		}
 	}
 }
 
 void AHorrorEventDirector::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	StopDirector();
+	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Manager->OnThreatTierChanged.RemoveAll(this);
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -111,8 +120,12 @@ void AHorrorEventDirector::ScheduleNextEvent()
 		return;
 	}
 
-	const int32 MultIdx = FMath::Clamp(CurrentThreatTier, 0, TierIntervalMultipliers.Num() - 1);
-	const float TierMult = TierIntervalMultipliers.IsValidIndex(MultIdx) ? TierIntervalMultipliers[MultIdx] : 1.0f;
+	float TierMult = 1.0f;
+	if (TierIntervalMultipliers.Num() > 0)
+	{
+		const int32 MultIdx = FMath::Clamp(CurrentThreatTier, 0, TierIntervalMultipliers.Num() - 1);
+		TierMult = TierIntervalMultipliers[MultIdx];
+	}
 	const float Delay = FMath::FRandRange(MinEventInterval, FMath::Max(MinEventInterval, MaxEventInterval)) * TierMult;
 
 	GetWorld()->GetTimerManager().SetTimer(
@@ -123,9 +136,9 @@ void AHorrorEventDirector::TriggerRandomEvent()
 {
 	if (const ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
 	{
-		if (Player->IsDyingOrRespawning() || Player->IsDefeated())
+		if (Player->IsInStartMenu() || Player->HasEscaped() || Player->IsDyingOrRespawning() || Player->IsDefeated())
 		{
-			UE_LOG(LogBackrooms, Log, TEXT("HorrorEventDirector deferred random event while player is downed/in blackout."));
+			UE_LOG(LogBackrooms, Log, TEXT("HorrorEventDirector deferred random event while player is unavailable."));
 			if (GetWorld())
 			{
 				GetWorld()->GetTimerManager().SetTimer(
@@ -236,9 +249,9 @@ bool AHorrorEventDirector::TriggerEventByType(EHorrorEventType EventType)
 {
 	if (const ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0)))
 	{
-		if (Player->IsDyingOrRespawning() || Player->IsDefeated())
+		if (Player->IsInStartMenu() || Player->HasEscaped() || Player->IsDyingOrRespawning() || Player->IsDefeated())
 		{
-			UE_LOG(LogBackrooms, Log, TEXT("HorrorEventDirector skipped event %d while player is downed/in blackout."), static_cast<int32>(EventType));
+			UE_LOG(LogBackrooms, Log, TEXT("HorrorEventDirector skipped event %d while player is unavailable."), static_cast<int32>(EventType));
 			return false;
 		}
 	}
@@ -600,7 +613,7 @@ void AHorrorEventDirector::ExecuteStaminaFreeze()
 
 	if (UBackroomsInteractionHUDWidget* HUD = Player->GetHUDWidget())
 	{
-		HUD->ShowToastMessage(FText::FromString(TEXT("Heavy Air — Stamina frozen!")), 3.0f);
+		HUD->ShowToastMessage(FText::FromString(TEXT("Heavy Air - Stamina frozen!")), 3.0f);
 	}
 	if (HeavyBreathingSound)
 	{

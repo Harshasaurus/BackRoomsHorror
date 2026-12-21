@@ -6,7 +6,12 @@
 #include "BackroomsTypes.h"
 #include "BackroomsPlayerCharacter.generated.h"
 
+class ACameraActor;
+class UBackroomsDefeatWidget;
 class UBackroomsInteractionHUDWidget;
+class UBackroomsPauseMenuWidget;
+class UBackroomsStartMenuWidget;
+class UBackroomsWinWidget;
 class UCameraComponent;
 class UCarryComponent;
 class UInputAction;
@@ -15,6 +20,8 @@ class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class USkeletalMeshComponent;
 class USoundBase;
+class USoundClass;
+class USoundMix;
 class UAIPerceptionStimuliSourceComponent;
 class UUserWidget;
 
@@ -99,6 +106,23 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Movement", meta = (ClampMin = "100.0"))
 	float SprintSpeed = 600.0f;
 
+	// --- Crouch & Stealth Tuning ---
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Crouch", meta = (ClampMin = "30.0", ClampMax = "80.0"))
+	float CrouchCapsuleHalfHeight = 54.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Crouch", meta = (ClampMin = "60.0", ClampMax = "300.0"))
+	float CrouchWalkSpeed = 170.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Crouch", meta = (ClampMin = "15.0", ClampMax = "55.0"))
+	float CrouchCameraDropZ = 38.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Crouch", meta = (ClampMin = "0.05", ClampMax = "0.6"))
+	float CrouchTransitionDuration = 0.18f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Crouch", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float CrouchNoiseMultiplier = 0.35f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Stamina", meta = (ClampMin = "10.0"))
 	float MaxStamina = 100.0f;
 
@@ -181,8 +205,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Camcorder", meta = (ClampMin = "4.0"))
 	float MaxAmbientGlitchInterval = 28.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Health")
-	TSubclassOf<UUserWidget> LoseWidgetClass;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|UI")
+	TSubclassOf<UBackroomsStartMenuWidget> StartMenuClass;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|UI")
+	TSubclassOf<UBackroomsDefeatWidget> DefeatWidgetClass;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|UI")
+	TSubclassOf<UBackroomsWinWidget> WinWidgetClass;
 
 	// Single lub-dub beat sound driven by the proximity + line-of-sight dynamic heartbeat timer (all tiers 0-4).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio")
@@ -200,8 +230,42 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio")
 	TObjectPtr<USoundBase> CameraGlitchSound = nullptr;
 
+	// Master SoundMix and SoundClasses separating SFX (incl. Heartbeat) from background Music/ambient drones.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio|Mix")
+	TObjectPtr<USoundMix> MasterSoundMix = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio|Mix")
+	TObjectPtr<USoundClass> SFXSoundClass = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio|Mix")
+	TObjectPtr<USoundClass> MusicSoundClass = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Audio|Mix")
+	TObjectPtr<USoundBase> PauseUIClickSound = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Pause")
+	TSubclassOf<UBackroomsPauseMenuWidget> PauseMenuClass;
+
 	UPROPERTY(BlueprintAssignable, Category = "Backrooms|Health")
 	FOnPlayerDefeatedSignature OnPlayerDefeated;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Pause")
+	void TogglePauseMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Pause")
+	void SetGamePausedState(bool bPause);
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Pause")
+	bool IsGamePausedByMenu() const { return bIsPaused; }
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Settings")
+	void ApplySFXVolume(float NewVolume01, bool bSave = true);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Settings")
+	void ApplyMusicVolume(float NewVolume01, bool bSave = true);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Settings")
+	void ApplyGraphicsPreset(int32 PresetIndex, bool bSave = true);
 
 	// --- Actions ---
 
@@ -216,6 +280,34 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Movement")
 	void StopSprint();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Crouch")
+	void ToggleCrouch();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Crouch")
+	void StartHoldCrouch();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Crouch")
+	void StopHoldCrouch();
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Crouch")
+	bool CanStandUp() const;
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Crouch")
+	float GetFootstepVolumeMultiplier() const { return bIsCrouched ? CrouchNoiseMultiplier : 1.0f; }
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Flow")
+	bool IsInStartMenu() const { return bIsInStartMenu; }
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Flow")
+	bool HasEscaped() const { return bHasEscaped; }
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Flow")
+	void HandlePlayerEscaped();
+
+	virtual FVector GetPawnViewLocation() const override;
+	virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+	virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
 
 	// Stack-proof debuff hooks for Phase 5 Horror Event Director.
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Debuffs")
@@ -275,6 +367,12 @@ public:
 
 	UFUNCTION(Exec, Category = "Backrooms|QA")
 	void Backrooms_TestGlitch(float Duration = 0.5f, float Strength = 0.85f);
+
+	UFUNCTION(Exec, Category = "Backrooms|QA")
+	void Backrooms_AuditNavMesh();
+
+	UFUNCTION(Exec, Category = "Backrooms|QA")
+	void Backrooms_CaptureMenuShots();
 
 	// --- Queries ---
 
@@ -346,6 +444,47 @@ private:
 	void ApplyCollapsePostProcess(float FocalDist, float Fstop, float MinFstop, float SensorWidth, float BloomIntensity, float MotionBlurAmount);
 	void ClearCollapsePostProcess();
 	void CloseOpenModalsForDeath();
+	bool CloseAnyOpenGameplayModal();
+	void SetupAudioMixAndSettings();
+	void LoadUserSettings();
+	void SaveUserSettings() const;
+	void ApplySFXVolumeOverride(float FadeTime = 0.05f);
+	void ApplyMusicVolumeOverride(float FadeTime = 0.15f);
+	void EnsurePauseMenuCreated();
+	void PreparePreGameplayFreeze();
+	void PollIntroMovieFinished();
+	void OpenStartMenu(bool bWithSnapGlitch);
+	void BeginGameplayRun();
+	void AttachCamcorderPPToCamera(UCameraComponent* TargetCam);
+	void RemoveCamcorderPPFromCamera(UCameraComponent* TargetCam);
+	void SetEnemyMenuFrozen(bool bFrozen);
+	void TryRequestCrouch();
+	void TryRequestUncrouch(bool bForceInstant = false);
+	void StartCrouchCameraInterp(float TargetRelZ);
+	void StepCrouchCamera();
+	void RetryPendingUncrouch();
+
+	UFUNCTION()
+	void HandleStartMenuPlayRequested();
+
+	UFUNCTION()
+	void HandleStartMenuQuitRequested();
+
+	UFUNCTION()
+	void HandlePauseResumeRequested();
+
+	UFUNCTION()
+	void HandlePauseQuitRequested();
+
+	UFUNCTION()
+	void HandlePauseSFXChanged(float NewVolume);
+
+	UFUNCTION()
+	void HandlePauseMusicChanged(float NewVolume);
+
+	UFUNCTION()
+	void HandlePauseGraphicsChanged(int32 PresetIndex);
+
 	USkeletalMeshComponent* FindFirstPersonArmsMesh() const;
 	void HandlePlayerDefeated();
 	bool PerformInteractionTrace(AActor*& OutInteractable) const;
@@ -363,12 +502,25 @@ private:
 	void HandleExitGateOpened();
 
 	TWeakObjectPtr<UCameraComponent> CachedCamera;
+	TWeakObjectPtr<ACameraActor> ActiveStartMenuCamera;
 	TWeakObjectPtr<USkeletalMeshComponent> CachedArmsMesh;
 	TWeakObjectPtr<AActor> FocusedInteractable;
 	TWeakObjectPtr<AActor> PendingCollapseCauser;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBackroomsInteractionHUDWidget> HUDWidgetInstance = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBackroomsPauseMenuWidget> PauseMenuWidgetInstance = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBackroomsStartMenuWidget> StartMenuWidgetInstance = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBackroomsDefeatWidget> DefeatWidgetInstance = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBackroomsWinWidget> WinWidgetInstance = nullptr;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UCameraShakeBase> ActiveFearShake = nullptr;
@@ -388,7 +540,6 @@ private:
 	FTransform InitialSpawnTransform = FTransform::Identity;
 	FVector SavedCameraRelLoc = FVector::ZeroVector;
 	FRotator SavedCameraRelRot = FRotator::ZeroRotator;
-	FRotator DrowsyWakeUpRelRot = FRotator::ZeroRotator;
 	FVector CollapseStartLoc = FVector::ZeroVector;
 	FVector CollapseSlideDir = FVector::RightVector;
 	FVector CollapseImpactLoc = FVector::ZeroVector;
@@ -434,7 +585,20 @@ private:
 	float CurrentHealth = 100.0f;
 	bool bIsDefeated = false;
 	bool bIsDyingOrRespawning = false;
-	float WakeUpElapsed = 0.0f;
+	bool bIsPaused = false;
+	bool bIsInStartMenu = false;
+	bool bHasEscaped = false;
+	bool bHoldCrouchActive = false;
+	bool bWantsToUncrouch = false;
+	float StandingCapsuleHalfHeight = 96.0f;
+	float TargetCrouchCamRelZ = 60.0f;
+	double LastNoiseEmitTime = -10.0;
+	FDelegateHandle MovieFinishedDelegateHandle;
+	double LastPauseToggleRealTime = -10.0;
+	float UserSFXVolume = 0.85f;
+	float UserMusicVolume = 0.65f;
+	float CurrentMusicDuckMultiplier = 1.0f;
+	int32 CurrentGraphicsPreset = 2;
 	float CurrentVignetteIntensity = 0.0f;
 	float HeavyAirVignetteIntensity = 0.0f;
 	float HeartbeatVignetteIntensity = 0.0f;
@@ -459,4 +623,12 @@ private:
 	FTimerHandle GlitchEffectTimerHandle;
 	FTimerHandle BlackoutStaticTimerHandle;
 	FTimerHandle BlackoutGlitchTimerHandle;
+	FTimerHandle NavAuditTimerHandle;
+	FTimerHandle IntroWaitTimerHandle;
+	FTimerHandle CrouchCamTimerHandle;
+	FTimerHandle UncrouchRetryTimerHandle;
+#if !UE_BUILD_SHIPPING
+	FTimerHandle MenuShotTimerHandles[6];
+#endif
+	int32 NavAuditAttempts = 0;
 };

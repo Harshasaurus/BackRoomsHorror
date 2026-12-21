@@ -86,6 +86,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Hub|Visuals")
 	TObjectPtr<UMaterialInterface> PlaceholderGuideMaterial = nullptr;
 
+	// Per-quadrant torn-paper opacity & rim masks (index 0..3 = Piece1..Piece4).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Hub|Visuals")
+	TArray<TObjectPtr<UTexture2D>> TearMaskTextures;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Hub|Visuals")
+	TArray<TObjectPtr<UTexture2D>> TearRimTextures;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Hub|Animation", meta = (ClampMin = "0.05", ClampMax = "1.5"))
 	float SnapDurationSeconds = 0.25f;
 
@@ -100,6 +107,20 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Hub|Visuals")
 	void RefreshSlotMaterials();
+
+	// Maps a physical slot mesh into viewer front-facing HUD index: 0=TL, 1=TR, 2=BL, 3=BR.
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Hub")
+	int32 GetHUDQuadrantIndexForPiece(EPhotoPieceID PieceID) const;
+
+	// Returns exact 4-bit placed-slot mask (bit 0=TL, 1=TR, 2=BL, 3=BR) from the frame's physical slots.
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Hub")
+	uint8 GetFilledQuadrantMask() const;
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Hub")
+	int32 GetPlacedQuadrantCount() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Hub")
+	void PushFrameProgressToHUD() const;
 
 	UFUNCTION(BlueprintImplementableEvent, Category = "Backrooms|Hub")
 	void OnPiecePlacedBP(EPhotoPieceID PieceID, int32 PlacedCount);

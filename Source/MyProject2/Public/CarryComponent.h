@@ -52,7 +52,7 @@ public:
 	float HeldWhisperVolume = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Carry|Feedback")
-	FText HandsFullMessage = NSLOCTEXT("Backrooms", "HandsFull", "Hands full — return this piece to the Photo Frame first");
+	FText HandsFullMessage = NSLOCTEXT("Backrooms", "HandsFull", "Hands full - return this piece to the Photo Frame first");
 
 	// --- Delegates ---
 

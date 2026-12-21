@@ -9,7 +9,6 @@ class UBoxComponent;
 class UPointLightComponent;
 class USoundBase;
 class UStaticMeshComponent;
-class UUserWidget;
 
 UCLASS(Blueprintable, BlueprintType)
 class MYPROJECT2_API AExitGate : public AActor, public IInteractableInterface
@@ -51,9 +50,6 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|ExitGate|Audio")
 	TObjectPtr<USoundBase> GateOpenSound = nullptr;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|ExitGate|UI")
-	TSubclassOf<UUserWidget> WinWidgetClass;
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|ExitGate")
 	void OpenGate();

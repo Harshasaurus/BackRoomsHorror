@@ -3,9 +3,7 @@
 #include "MyProject2.h"
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
-#include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
-#include "NavigationSystem.h"
 #include "TimerManager.h"
 
 UMonsterEscalationComponent::UMonsterEscalationComponent()
@@ -22,6 +20,7 @@ void UMonsterEscalationComponent::BeginPlay()
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
 	{
 		Manager->RegisterHallwayLights();
+		Manager->OnCageUnlocked.RemoveAll(this);
 		Manager->OnCageUnlocked.AddDynamic(this, &UMonsterEscalationComponent::HandleCageUnlocked);
 		ApplyTier(Manager->GetCurrentThreatTier());
 	}
@@ -33,11 +32,14 @@ void UMonsterEscalationComponent::BeginPlay()
 
 void UMonsterEscalationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
+	{
+		Manager->OnCageUnlocked.RemoveAll(this);
+	}
 	if (UWorld* World = GetWorld())
 	{
 		FTimerManager& TM = World->GetTimerManager();
 		TM.ClearTimer(LungeCooldownTimerHandle);
-		TM.ClearTimer(SoftPingTimerHandle);
 		TM.ClearTimer(EmergencyFlickerTimerHandle);
 	}
 	if (IsValid(AlarmAudioComp))
@@ -147,7 +149,7 @@ void UMonsterEscalationComponent::EnsureDefaultTierConfigs()
 		C.HearingRange = 2400.0f;
 		C.LungeCooldown = 7.0f;
 		C.SuspicionGainMultiplier = 1.75f;
-		C.bEnableSoftZonePing = true;
+		C.bEnableSoftZonePing = false;
 		C.SoftPingIntervalMin = 15.0f;
 		C.SoftPingIntervalMax = 20.0f;
 		C.SoftPingMinRadius = 600.0f;
@@ -172,9 +174,9 @@ void UMonsterEscalationComponent::ApplyTier(int32 NewTier)
 	CurrentTier = FMath::Clamp(NewTier, 0, TierConfigs.Num() - 1);
 	const FMonsterTierConfig& Cfg = GetCurrentTierConfig();
 
-	UE_LOG(LogBackrooms, Log, TEXT("Monster Escalation -> Tier %d (Speed=%.2fx, Sight=%.0f, Hearing=%.0f, HubPatrol=%d, Lunge=%d, SoftPing=%d)"),
+	UE_LOG(LogBackrooms, Log, TEXT("Monster Escalation -> Tier %d (Speed=%.2fx, Sight=%.0f, Hearing=%.0f, HubPatrol=%d, Lunge=%d)"),
 		CurrentTier, Cfg.SpeedMultiplier, Cfg.SightRadius, Cfg.HearingRange,
-		Cfg.bIncludeHubInPatrol ? 1 : 0, Cfg.bEnableLOSLunge ? 1 : 0, Cfg.bEnableSoftZonePing ? 1 : 0);
+		Cfg.bIncludeHubInPatrol ? 1 : 0, Cfg.bEnableLOSLunge ? 1 : 0);
 
 	OnTierEscalated.Broadcast(CurrentTier, Cfg);
 	OnAmbientAtmosphereUpdated.Broadcast(Cfg.AmbientHumVolumeMultiplier, Cfg.MonsterVocalPitchMultiplier, Cfg.MetaSoundDistortionParam);
@@ -191,15 +193,6 @@ void UMonsterEscalationComponent::ApplyTier(int32 NewTier)
 	if (Cfg.bEnableRedEmergencyLighting && !bEmergencyActive)
 	{
 		ActivateRedEmergencyLighting();
-	}
-
-	if (Cfg.bEnableSoftZonePing)
-	{
-		ScheduleNextSoftZonePing();
-	}
-	else if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(SoftPingTimerHandle);
 	}
 }
 
@@ -256,87 +249,6 @@ bool UMonsterEscalationComponent::TryTriggerLOSLunge()
 void UMonsterEscalationComponent::ResetLungeCooldown()
 {
 	bLungeOnCooldown = false;
-}
-
-void UMonsterEscalationComponent::ScheduleNextSoftZonePing()
-{
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-
-	const FMonsterTierConfig& Cfg = GetCurrentTierConfig();
-	const float Delay = FMath::FRandRange(
-		FMath::Max(1.0f, Cfg.SoftPingIntervalMin),
-		FMath::Max(Cfg.SoftPingIntervalMin, Cfg.SoftPingIntervalMax));
-
-	World->GetTimerManager().SetTimer(
-		SoftPingTimerHandle, this, &UMonsterEscalationComponent::FireSoftZonePing, Delay, false);
-}
-
-void UMonsterEscalationComponent::FireSoftZonePing()
-{
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-
-	const FMonsterTierConfig& Cfg = GetCurrentTierConfig();
-	if (!Cfg.bEnableSoftZonePing)
-	{
-		return;
-	}
-
-	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
-	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
-	if (Player && NavSys)
-	{
-		const FVector PlayerLoc = Player->GetActorLocation();
-		const float MinR = Cfg.SoftPingMinRadius;
-		const float MaxR = FMath::Max(MinR + 50.0f, Cfg.SoftPingMaxRadius);
-
-		FVector ChosenPoint = PlayerLoc;
-		bool bFound = false;
-
-		for (int32 Attempt = 0; Attempt < 12; ++Attempt)
-		{
-			const float Angle = FMath::FRandRange(0.0f, TWO_PI);
-			const float Radius = FMath::FRandRange(MinR, MaxR);
-			const FVector Candidate = PlayerLoc + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.0f);
-			FNavLocation NavLoc;
-			if (NavSys->ProjectPointToNavigation(Candidate, NavLoc, FVector(150.0f, 150.0f, 250.0f)))
-			{
-				const float Dist = FVector::Dist2D(NavLoc.Location, PlayerLoc);
-				if (Dist >= MinR * 0.85f)
-				{
-					ChosenPoint = NavLoc.Location;
-					bFound = true;
-					break;
-				}
-			}
-		}
-
-		if (!bFound)
-		{
-			FNavLocation FallbackNav;
-			if (NavSys->GetRandomReachablePointInRadius(PlayerLoc, MaxR, FallbackNav))
-			{
-				ChosenPoint = FallbackNav.Location;
-				bFound = true;
-			}
-		}
-
-		if (bFound)
-		{
-			UE_LOG(LogBackrooms, Log, TEXT("Tier 4 Soft Zone Ping emitted at %s (Dist=%.0f cm from player)"),
-				*ChosenPoint.ToString(), FVector::Dist2D(ChosenPoint, PlayerLoc));
-			OnSoftZonePing.Broadcast(ChosenPoint);
-		}
-	}
-
-	ScheduleNextSoftZonePing();
 }
 
 void UMonsterEscalationComponent::ActivateRedEmergencyLighting()

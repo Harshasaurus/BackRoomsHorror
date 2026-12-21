@@ -11,7 +11,6 @@ class USoundBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTierEscalatedSignature, int32, NewTier, const FMonsterTierConfig&, Config);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLOSLungeSignature, float, DurationSeconds);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSoftZonePingSignature, FVector, PingLocation);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnAmbientAtmosphereSignature, float, AmbientHumMultiplier, float, VocalPitchMultiplier, float, DistortionParam);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnEmergencyLightingSignature);
 
@@ -46,9 +45,6 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Backrooms|Escalation|Events")
 	FOnLOSLungeSignature OnLOSLungeTriggered;
-
-	UPROPERTY(BlueprintAssignable, Category = "Backrooms|Escalation|Events")
-	FOnSoftZonePingSignature OnSoftZonePing;
 
 	UPROPERTY(BlueprintAssignable, Category = "Backrooms|Escalation|Events")
 	FOnAmbientAtmosphereSignature OnAmbientAtmosphereUpdated;
@@ -89,8 +85,6 @@ private:
 	void ActivateRedEmergencyLighting();
 	void StepEmergencyFlicker();
 	void ResetLungeCooldown();
-	void ScheduleNextSoftZonePing();
-	void FireSoftZonePing();
 
 	int32 CurrentTier = 0;
 	bool bHallwayDegraded = false;
@@ -104,6 +98,5 @@ private:
 	FMonsterTierConfig FallbackConfig;
 
 	FTimerHandle LungeCooldownTimerHandle;
-	FTimerHandle SoftPingTimerHandle;
 	FTimerHandle EmergencyFlickerTimerHandle;
 };
