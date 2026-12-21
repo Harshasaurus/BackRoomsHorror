@@ -24,6 +24,7 @@ Build/Android/
 Build/IOS/
 
 # Packaged builds
+Builds/
 Windows/
 Linux/
 Mac/

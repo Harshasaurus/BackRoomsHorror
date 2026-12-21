@@ -5,6 +5,41 @@
 #include "BackroomsTypes.h"
 #include "BackroomsGameManager.generated.h"
 
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+class UStaticMeshComponent;
+
+UENUM(BlueprintType)
+enum class ECeilingLightState : uint8
+{
+	Alive					UMETA(DisplayName = "Alive"),
+	PermanentlyDead_Tier3	UMETA(DisplayName = "Permanently Dead (Tier 3)"),
+	RedEmergency_Tier4		UMETA(DisplayName = "Red Emergency (Tier 4)")
+};
+
+USTRUCT()
+struct FSharedCeilingLightEntry
+{
+	GENERATED_BODY()
+
+	TWeakObjectPtr<UStaticMeshComponent> MeshComp;
+	int32 MaterialIndex = 0;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> DynamicMat = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> OriginalMat = nullptr;
+
+	ECeilingLightState State = ECeilingLightState::Alive;
+	float OrigFlickerSpeed = 1.0f;
+	float OrigFlickerMin = 1.0f;
+	float OrigFlickerMax = 1.0f;
+	float TierFlickerSpeed = 1.0f;
+	float TierFlickerMin = 1.0f;
+	float TierFlickerMax = 1.0f;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCageUnlockedSignature, ECageID, CageID, int32, UnlockedCageCount);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnPhotoPiecePlacedSignature, EPhotoPieceID, PieceID, int32, PlacedPieceCount, int32, TotalPieces);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnExitGateOpenedSignature);
@@ -40,6 +75,12 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Config")
 	TArray<FCageConfig> CageConfigs;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Lights")
+	FString HallwayLightMaterialKeyword = TEXT("BP_Emissive1");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|Lights")
+	bool bAutoRegisterHallwayLights = true;
 
 	// --- Delegates ---
 
@@ -97,6 +138,53 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Backrooms|Registry")
 	int32 GetRegisteredHintSpawnPointCount() const { return RegisteredHintSpawnPoints.Num(); }
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Registry")
+	AActor* GetRegisteredHintSpawnPoint(int32 Index) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Registry")
+	void RegisterActiveEnemy(AActor* EnemyActor);
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Registry")
+	AActor* GetActiveEnemy() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Registry")
+	void RegisterActiveEventDirector(AActor* DirectorActor);
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Registry")
+	AActor* GetActiveEventDirector() const;
+
+	// --- Shared Hallway Ceiling-Light Registry (shared by Tier 3/4 Escalation & Phase 5 Director) ---
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	void RegisterHallwayLights();
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Lights")
+	int32 GetRegisteredLightCount() const { return SharedCeilingLights.Num(); }
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Lights")
+	ECeilingLightState GetLightState(int32 Index) const;
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Lights")
+	bool IsLightPermanentlyDead(int32 Index) const;
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Lights")
+	bool GetLightWorldLocation(int32 Index, FVector& OutLocation) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	void KillLightsRandomFraction_Tier3(float FractionToKill);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	int32 ActivateRedEmergencyLights_Tier4(UMaterialInterface* RedMaterial, int32 Stride);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	void SetRedEmergencyPulse_Tier4(float FlickerMin, float FlickerMax, float FlickerSpeed);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	void SetTemporaryLightOverride(int32 Index, float FlickerMin, float FlickerMax, float FlickerSpeed);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Lights")
+	void RestoreLightToTierState(int32 Index);
 
 	// --- Gameplay Actions ---
 
@@ -225,6 +313,15 @@ private:
 	TArray<TWeakObjectPtr<AActor>> RegisteredHintSpawnPoints;
 	TWeakObjectPtr<AActor> RegisteredHub;
 	TWeakObjectPtr<AActor> RegisteredExitGate;
+	TWeakObjectPtr<AActor> RegisteredEnemy;
+	TWeakObjectPtr<AActor> RegisteredEventDirector;
+
+	UPROPERTY(Transient)
+	TArray<FSharedCeilingLightEntry> SharedCeilingLights;
+
+	bool bHallwayLightsRegistered = false;
+	bool bTier3DegradationApplied = false;
+	bool bTier4EmergencyApplied = false;
 
 	FRandomStream RandomStream;
 	bool bHintsAssignedToFinalPool = false;

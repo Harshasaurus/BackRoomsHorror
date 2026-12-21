@@ -1,8 +1,11 @@
 #include "BackroomsGameManager.h"
 #include "MyProject2.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ABackroomsGameManager>> ABackroomsGameManager::CachedManagersByWorld;
 
@@ -81,6 +84,11 @@ void ABackroomsGameManager::BeginPlay()
 	}
 
 	EnsureDefaultCageConfigs();
+
+	if (bAutoRegisterHallwayLights)
+	{
+		RegisterHallwayLights();
+	}
 
 	if (bAutoInitializeOnBeginPlay)
 	{
@@ -397,6 +405,262 @@ bool ABackroomsGameManager::GetRegisteredHubLocation(FVector& OutLocation) const
 AActor* ABackroomsGameManager::GetRegisteredExitGateActor() const
 {
 	return RegisteredExitGate.IsValid() ? RegisteredExitGate.Get() : nullptr;
+}
+
+AActor* ABackroomsGameManager::GetRegisteredHintSpawnPoint(int32 Index) const
+{
+	if (RegisteredHintSpawnPoints.IsValidIndex(Index) && RegisteredHintSpawnPoints[Index].IsValid())
+	{
+		return RegisteredHintSpawnPoints[Index].Get();
+	}
+	return nullptr;
+}
+
+void ABackroomsGameManager::RegisterActiveEnemy(AActor* EnemyActor)
+{
+	if (IsValid(EnemyActor))
+	{
+		RegisteredEnemy = EnemyActor;
+	}
+}
+
+AActor* ABackroomsGameManager::GetActiveEnemy() const
+{
+	return RegisteredEnemy.IsValid() ? RegisteredEnemy.Get() : nullptr;
+}
+
+void ABackroomsGameManager::RegisterActiveEventDirector(AActor* DirectorActor)
+{
+	if (IsValid(DirectorActor))
+	{
+		RegisteredEventDirector = DirectorActor;
+	}
+}
+
+AActor* ABackroomsGameManager::GetActiveEventDirector() const
+{
+	return RegisteredEventDirector.IsValid() ? RegisteredEventDirector.Get() : nullptr;
+}
+
+void ABackroomsGameManager::RegisterHallwayLights()
+{
+	if (bHallwayLightsRegistered)
+	{
+		return;
+	}
+
+	SharedCeilingLights.Empty();
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+	{
+		UStaticMeshComponent* SMC = It->GetStaticMeshComponent();
+		if (!SMC)
+		{
+			continue;
+		}
+		const int32 NumMats = SMC->GetNumMaterials();
+		for (int32 i = 0; i < NumMats; ++i)
+		{
+			UMaterialInterface* Mat = SMC->GetMaterial(i);
+			if (!Mat || !Mat->GetName().Contains(HallwayLightMaterialKeyword))
+			{
+				continue;
+			}
+
+			FSharedCeilingLightEntry Entry;
+			Entry.MeshComp = SMC;
+			Entry.MaterialIndex = i;
+			Entry.OriginalMat = Mat;
+			Entry.DynamicMat = SMC->CreateAndSetMaterialInstanceDynamic(i);
+			Entry.State = ECeilingLightState::Alive;
+			if (Entry.DynamicMat)
+			{
+				Entry.DynamicMat->GetScalarParameterValue(TEXT("Flicker Speed"), Entry.OrigFlickerSpeed);
+				Entry.DynamicMat->GetScalarParameterValue(TEXT("Flicker Min"), Entry.OrigFlickerMin);
+				Entry.DynamicMat->GetScalarParameterValue(TEXT("Flicker Max"), Entry.OrigFlickerMax);
+			}
+			Entry.TierFlickerSpeed = Entry.OrigFlickerSpeed;
+			Entry.TierFlickerMin = Entry.OrigFlickerMin;
+			Entry.TierFlickerMax = Entry.OrigFlickerMax;
+			SharedCeilingLights.Add(Entry);
+		}
+	}
+
+	bHallwayLightsRegistered = true;
+	UE_LOG(LogBackrooms, Log, TEXT("ABackroomsGameManager registered %d shared ceiling lights (keyword='%s')"),
+		SharedCeilingLights.Num(), *HallwayLightMaterialKeyword);
+}
+
+ECeilingLightState ABackroomsGameManager::GetLightState(int32 Index) const
+{
+	return SharedCeilingLights.IsValidIndex(Index) ? SharedCeilingLights[Index].State : ECeilingLightState::PermanentlyDead_Tier3;
+}
+
+bool ABackroomsGameManager::IsLightPermanentlyDead(int32 Index) const
+{
+	return !SharedCeilingLights.IsValidIndex(Index) || SharedCeilingLights[Index].State == ECeilingLightState::PermanentlyDead_Tier3;
+}
+
+bool ABackroomsGameManager::GetLightWorldLocation(int32 Index, FVector& OutLocation) const
+{
+	if (!SharedCeilingLights.IsValidIndex(Index) || !SharedCeilingLights[Index].MeshComp.IsValid())
+	{
+		return false;
+	}
+	OutLocation = SharedCeilingLights[Index].MeshComp->GetComponentLocation();
+	return true;
+}
+
+void ABackroomsGameManager::KillLightsRandomFraction_Tier3(float FractionToKill)
+{
+	if (!bHallwayLightsRegistered)
+	{
+		RegisterHallwayLights();
+	}
+	if (bTier3DegradationApplied || SharedCeilingLights.Num() == 0 || FractionToKill <= 0.0f)
+	{
+		return;
+	}
+	bTier3DegradationApplied = true;
+
+	TArray<int32> AliveIndices;
+	for (int32 i = 0; i < SharedCeilingLights.Num(); ++i)
+	{
+		if (SharedCeilingLights[i].State == ECeilingLightState::Alive)
+		{
+			AliveIndices.Add(i);
+		}
+	}
+
+	const int32 KillCount = FMath::Clamp(FMath::RoundToInt(SharedCeilingLights.Num() * FractionToKill), 1, AliveIndices.Num());
+	for (int32 i = 0; i < AliveIndices.Num() - 1; ++i)
+	{
+		const int32 SwapIdx = FMath::RandRange(i, AliveIndices.Num() - 1);
+		AliveIndices.Swap(i, SwapIdx);
+	}
+
+	for (int32 k = 0; k < FMath::Min(KillCount, AliveIndices.Num()); ++k)
+	{
+		FSharedCeilingLightEntry& L = SharedCeilingLights[AliveIndices[k]];
+		L.State = ECeilingLightState::PermanentlyDead_Tier3;
+		L.TierFlickerSpeed = 0.0f;
+		L.TierFlickerMin = 0.0f;
+		L.TierFlickerMax = 0.0f;
+		if (L.DynamicMat)
+		{
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Speed"), 0.0f);
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Min"), 0.0f);
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Max"), 0.0f);
+		}
+	}
+
+	UE_LOG(LogBackrooms, Log, TEXT("Tier 3 Degradation: permanently killed %d/%d shared ceiling lights"),
+		KillCount, SharedCeilingLights.Num());
+}
+
+int32 ABackroomsGameManager::ActivateRedEmergencyLights_Tier4(UMaterialInterface* RedMaterial, int32 Stride)
+{
+	if (!bHallwayLightsRegistered)
+	{
+		RegisterHallwayLights();
+	}
+	if (bTier4EmergencyApplied)
+	{
+		return 0;
+	}
+	bTier4EmergencyApplied = true;
+
+	const int32 SafeStride = FMath::Max(1, Stride);
+	int32 Count = 0;
+	for (int32 i = 0; i < SharedCeilingLights.Num(); ++i)
+	{
+		FSharedCeilingLightEntry& L = SharedCeilingLights[i];
+		if (L.State != ECeilingLightState::Alive || !L.MeshComp.IsValid())
+		{
+			continue;
+		}
+		if ((i % SafeStride) == 0)
+		{
+			L.State = ECeilingLightState::RedEmergency_Tier4;
+			L.TierFlickerSpeed = 3.5f;
+			L.TierFlickerMin = 0.5f;
+			L.TierFlickerMax = 6.0f;
+			if (RedMaterial)
+			{
+				L.DynamicMat = UMaterialInstanceDynamic::Create(RedMaterial, this);
+				L.MeshComp->SetMaterial(L.MaterialIndex, L.DynamicMat);
+			}
+			if (L.DynamicMat)
+			{
+				L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Speed"), L.TierFlickerSpeed);
+				L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Min"), L.TierFlickerMin);
+				L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Max"), L.TierFlickerMax);
+			}
+			++Count;
+		}
+	}
+
+	UE_LOG(LogBackrooms, Log, TEXT("Tier 4 Red Emergency Lighting activated on %d alive ceiling panels"), Count);
+	return Count;
+}
+
+void ABackroomsGameManager::SetRedEmergencyPulse_Tier4(float FlickerMin, float FlickerMax, float FlickerSpeed)
+{
+	for (FSharedCeilingLightEntry& L : SharedCeilingLights)
+	{
+		if (L.State != ECeilingLightState::RedEmergency_Tier4)
+		{
+			continue;
+		}
+		L.TierFlickerMin = FlickerMin;
+		L.TierFlickerMax = FlickerMax;
+		L.TierFlickerSpeed = FlickerSpeed;
+		if (L.DynamicMat)
+		{
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Min"), FlickerMin);
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Max"), FlickerMax);
+			L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Speed"), FlickerSpeed);
+		}
+	}
+}
+
+void ABackroomsGameManager::SetTemporaryLightOverride(int32 Index, float FlickerMin, float FlickerMax, float FlickerSpeed)
+{
+	if (!SharedCeilingLights.IsValidIndex(Index))
+	{
+		return;
+	}
+	FSharedCeilingLightEntry& L = SharedCeilingLights[Index];
+	// Never turn permanently dead Tier 3 lights back on.
+	if (L.State == ECeilingLightState::PermanentlyDead_Tier3 || !L.DynamicMat)
+	{
+		return;
+	}
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Min"), FlickerMin);
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Max"), FlickerMax);
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Speed"), FlickerSpeed);
+}
+
+void ABackroomsGameManager::RestoreLightToTierState(int32 Index)
+{
+	if (!SharedCeilingLights.IsValidIndex(Index))
+	{
+		return;
+	}
+	FSharedCeilingLightEntry& L = SharedCeilingLights[Index];
+	// Strictly respect Tier 3 dead panels and restore Tier 4 panels to red emergency pulse values.
+	if (L.State == ECeilingLightState::PermanentlyDead_Tier3 || !L.DynamicMat)
+	{
+		return;
+	}
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Min"), L.TierFlickerMin);
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Max"), L.TierFlickerMax);
+	L.DynamicMat->SetScalarParameterValue(TEXT("Flicker Speed"), L.TierFlickerSpeed);
 }
 
 bool ABackroomsGameManager::ValidateCageCode(ECageID CageID, const FString& EnteredCode) const
