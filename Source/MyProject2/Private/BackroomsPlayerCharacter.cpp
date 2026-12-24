@@ -11,7 +11,9 @@
 #include "BackroomsUserSettingsSave.h"
 #include "BackroomsWinWidget.h"
 #include "CarryComponent.h"
+#include "EscapeHintNote.h"
 #include "HintActor.h"
+#include "PhotoFrameHub.h"
 #include "HorrorEventDirector.h"
 #include "InteractableInterface.h"
 #include "KeypadWidget.h"
@@ -24,13 +26,17 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "MoviePlayer.h"
 #include "Engine/Engine.h"
 #include "Engine/PostProcessVolume.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InputMappingContext.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameFramework/PlayerController.h"
@@ -124,6 +130,19 @@ ABackroomsPlayerCharacter::ABackroomsPlayerCharacter()
 	PrimaryActorTick.bCanEverTick = false;
 
 	CarryComponent = CreateDefaultSubobject<UCarryComponent>(TEXT("CarryComponent"));
+	EquippedNoteMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("EquippedNoteMesh"));
+	if (EquippedNoteMesh)
+	{
+		EquippedNoteMesh->SetupAttachment(RootComponent);
+		EquippedNoteMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		EquippedNoteMesh->SetCollisionResponseToAllChannels(ECR_Ignore);
+		EquippedNoteMesh->SetGenerateOverlapEvents(false);
+		EquippedNoteMesh->SetCastShadow(false);
+		EquippedNoteMesh->SetRelativeScale3D(NoteEquippedScale);
+		EquippedNoteMesh->SetRelativeLocationAndRotation(NoteStowedRelLoc, NoteStowedRelRot);
+		EquippedNoteMesh->SetVisibility(false);
+		EquippedNoteMesh->SetHiddenInGame(true);
+	}
 	InteractionHUDClass = UBackroomsInteractionHUDWidget::StaticClass();
 	PauseMenuClass = UBackroomsPauseMenuWidget::StaticClass();
 	StartMenuClass = UBackroomsStartMenuWidget::StaticClass();
@@ -157,6 +176,10 @@ void ABackroomsPlayerCharacter::BeginPlay()
 	bHasEscaped = false;
 	bHoldCrouchActive = false;
 	bWantsToUncrouch = false;
+	bHasEscapeNote = false;
+	bIsInspectingEscapeNote = false;
+	bNoteHintToastShown = false;
+	bNoteMeshRaised = false;
 	LastNoiseEmitTime = -10.0;
 	CurrentMusicDuckMultiplier = 1.0f;
 	ActiveSlownessMultiplier = 1.0f;
@@ -180,10 +203,16 @@ void ABackroomsPlayerCharacter::BeginPlay()
 	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
+		MoveComp->PrimaryComponentTick.bCanEverTick = true;
+		MoveComp->SetComponentTickEnabled(true);
 		MoveComp->GetNavAgentPropertiesRef().bCanCrouch = true;
 		MoveComp->SetCrouchedHalfHeight(CrouchCapsuleHalfHeight);
 		MoveComp->MaxWalkSpeedCrouched = CrouchWalkSpeed;
 		MoveComp->bCanWalkOffLedgesWhenCrouching = true;
+		if (MoveComp->MovementMode == MOVE_None)
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
 	}
 	// Standing (96+60=156) -> Crouched (54+64=118), exact -38 cm eye drop matching camera interp.
 	CrouchedEyeHeight = (StandingCapsuleHalfHeight + 60.0f - CrouchCameraDropZ) - CrouchCapsuleHalfHeight;
@@ -197,6 +226,7 @@ void ABackroomsPlayerCharacter::BeginPlay()
 		bSavedUsePawnControlRot = CachedCamera->bUsePawnControlRotation;
 		SetupCamcorderPostProcessMaterials();
 		ApplyBaseCamcorderPP();
+		AttachEquippedNoteToCamera();
 	}
 	CachedArmsMesh = FindFirstPersonArmsMesh();
 	SetupPerceptionStimuli();
@@ -209,16 +239,7 @@ void ABackroomsPlayerCharacter::BeginPlay()
 		CarryComponent->OnCarryFeedback.AddDynamic(this, &ABackroomsPlayerCharacter::HandleCarryFeedback);
 	}
 
-	if (APlayerController* PC = Cast<APlayerController>(GetController()))
-	{
-		if (BackroomsMappingContext && PC->GetLocalPlayer())
-		{
-			if (UEnhancedInputLocalPlayerSubsystem* Subsystem = PC->GetLocalPlayer()->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
-			{
-				Subsystem->AddMappingContext(BackroomsMappingContext, 1);
-			}
-		}
-	}
+	EnsureInputMappingContextActive();
 
 	CreateInteractionHUD();
 	SetupAudioMixAndSettings();
@@ -319,8 +340,13 @@ void ABackroomsPlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason
 		TM.ClearTimer(IntroWaitTimerHandle);
 		TM.ClearTimer(CrouchCamTimerHandle);
 		TM.ClearTimer(UncrouchRetryTimerHandle);
+		TM.ClearTimer(NoteAnimTimerHandle);
 #if !UE_BUILD_SHIPPING
 		for (FTimerHandle& Handle : MenuShotTimerHandles)
+		{
+			TM.ClearTimer(Handle);
+		}
+		for (FTimerHandle& Handle : ItchShotTimerHandles)
 		{
 			TM.ClearTimer(Handle);
 		}
@@ -382,6 +408,11 @@ void ABackroomsPlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason
 		PauseMenuWidgetInstance->RemoveFromParent();
 		PauseMenuWidgetInstance = nullptr;
 	}
+	if (EscapeNoteWidgetInstance)
+	{
+		EscapeNoteWidgetInstance->RemoveFromParent();
+		EscapeNoteWidgetInstance = nullptr;
+	}
 
 	if (MasterSoundMix && GetWorld())
 	{
@@ -395,6 +426,29 @@ void ABackroomsPlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void ABackroomsPlayerCharacter::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	EnsureInputMappingContextActive();
+}
+
+void ABackroomsPlayerCharacter::EnsureInputMappingContextActive()
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC || !PC->GetLocalPlayer())
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = PC->GetLocalPlayer()->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
+	{
+		if (BackroomsMappingContext && !Subsystem->HasMappingContext(BackroomsMappingContext))
+		{
+			Subsystem->AddMappingContext(BackroomsMappingContext, 1);
+			UE_LOG(LogBackrooms, Log, TEXT("Enhanced Input mapping context registered: %s"), *BackroomsMappingContext->GetName());
+		}
+	}
 }
 
 void ABackroomsPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -432,6 +486,9 @@ void ABackroomsPlayerCharacter::SetupPlayerInputComponent(UInputComponent* Playe
 		PlayerInputComponent->BindKey(EKeys::C, IE_Pressed, this, &ABackroomsPlayerCharacter::ToggleCrouch);
 		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Pressed, this, &ABackroomsPlayerCharacter::StartHoldCrouch);
 		PlayerInputComponent->BindKey(EKeys::LeftControl, IE_Released, this, &ABackroomsPlayerCharacter::StopHoldCrouch);
+
+		// Escape Hint Note equip / inspect toggle (N).
+		PlayerInputComponent->BindKey(EKeys::N, IE_Pressed, this, &ABackroomsPlayerCharacter::ToggleEscapeNote);
 	}
 }
 
@@ -601,6 +658,12 @@ void ABackroomsPlayerCharacter::UpdateInteractionTrace()
 
 void ABackroomsPlayerCharacter::TryInteract()
 {
+	if (bIsInspectingEscapeNote)
+	{
+		CloseEscapeNoteInspect(false);
+		return;
+	}
+
 	AActor* Target = FocusedInteractable.Get();
 	if (!IsValid(Target))
 	{
@@ -1086,6 +1149,11 @@ void ABackroomsPlayerCharacter::CloseOpenModalsForDeath()
 bool ABackroomsPlayerCharacter::CloseAnyOpenGameplayModal()
 {
 	bool bClosedAny = false;
+	if (bIsInspectingEscapeNote || EscapeNoteWidgetInstance)
+	{
+		CloseEscapeNoteInspect(false);
+		bClosedAny = true;
+	}
 	if (UKeypadWidget* ActiveKeypad = UKeypadWidget::GetActiveKeypad(this))
 	{
 		ActiveKeypad->CloseKeypad();
@@ -1093,7 +1161,7 @@ bool ABackroomsPlayerCharacter::CloseAnyOpenGameplayModal()
 	}
 
 	TArray<UUserWidget*> HintWidgets;
-	UWidgetBlueprintLibrary::GetAllWidgetsOfClass(this, HintWidgets, UHintInspectWidget::StaticClass(), false);
+	UWidgetBlueprintLibrary::GetAllWidgetsOfClass(GetWorld(), HintWidgets, UHintInspectWidget::StaticClass(), false);
 	for (UUserWidget* Widget : HintWidgets)
 	{
 		if (UHintInspectWidget* HintInspect = Cast<UHintInspectWidget>(Widget))
@@ -1385,6 +1453,7 @@ void ABackroomsPlayerCharacter::SetGamePausedState(bool bPause)
 
 	if (bIsPaused)
 	{
+		CloseEscapeNoteInspect(true);
 		StopSprint();
 		EnsurePauseMenuCreated();
 		if (PauseMenuWidgetInstance)
@@ -1462,6 +1531,7 @@ void ABackroomsPlayerCharacter::BeginDeathSequence(AActor* DamageCauser)
 	}
 
 	bIsDyingOrRespawning = true;
+	CloseEscapeNoteInspect(true);
 	StopSprint();
 	bSprintHeld = false;
 	RemainingLives = FMath::Max(0, RemainingLives - 1);
@@ -1486,6 +1556,7 @@ void ABackroomsPlayerCharacter::BeginDeathSequence(AActor* DamageCauser)
 		TM.ClearTimer(BlackoutStaticTimerHandle);
 		TM.ClearTimer(CrouchCamTimerHandle);
 		TM.ClearTimer(UncrouchRetryTimerHandle);
+		TM.ClearTimer(NoteAnimTimerHandle);
 	}
 
 	StopFearCameraShake();
@@ -2513,12 +2584,28 @@ void ABackroomsPlayerCharacter::FinishRespawnReconnect()
 
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
+		PC->ResetIgnoreMoveInput();
+		PC->ResetIgnoreLookInput();
 		EnableInput(PC);
-		PC->SetIgnoreMoveInput(false);
-		PC->SetIgnoreLookInput(false);
+		EnsureInputMappingContextActive();
 		PC->bShowMouseCursor = false;
 		FInputModeGameOnly GameMode;
+		GameMode.SetConsumeCaptureMouseDown(false);
 		PC->SetInputMode(GameMode);
+	}
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().SetAllUserFocusToGameViewport();
+	}
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->PrimaryComponentTick.bCanEverTick = true;
+		MoveComp->SetComponentTickEnabled(true);
+		if (MoveComp->MovementMode == MOVE_None)
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+		RefreshMovementSpeed();
 	}
 
 	bIsDyingOrRespawning = false;
@@ -2536,6 +2623,7 @@ void ABackroomsPlayerCharacter::HandlePlayerDefeated()
 	}
 	bIsDefeated = true;
 	bIsDyingOrRespawning = false;
+	CloseEscapeNoteInspect(true);
 	StopSprint();
 	CleanupCollapseProxy();
 
@@ -2555,6 +2643,7 @@ void ABackroomsPlayerCharacter::HandlePlayerDefeated()
 		TM.ClearTimer(HeartbeatTimerHandle);
 		TM.ClearTimer(CrouchCamTimerHandle);
 		TM.ClearTimer(UncrouchRetryTimerHandle);
+		TM.ClearTimer(NoteAnimTimerHandle);
 	}
 
 	RemoveLegacyViewportWidgets();
@@ -2997,9 +3086,221 @@ void ABackroomsPlayerCharacter::RefreshDebuffHUD()
 void ABackroomsPlayerCharacter::HandleCarriedPieceChanged(AActor* /*PieceActor*/, EPhotoPieceID PieceID)
 {
 	RefreshMovementSpeed();
+	if (PieceID != EPhotoPieceID::None && bNoteMeshRaised)
+	{
+		// Stow note mesh cleanly out of hand so it never overlaps/blocks carried photo pieces.
+		StartNoteMeshAnimation(false);
+	}
 	if (HUDWidgetInstance)
 	{
 		HUDWidgetInstance->SetHeldPiece(PieceID);
+	}
+}
+
+// =====================================================================
+// Escape Hint Note (Equip, Toggle Inspect & Self-Clearing Animation)
+// =====================================================================
+
+void ABackroomsPlayerCharacter::AttachEquippedNoteToCamera()
+{
+	if (!EquippedNoteMesh || !CachedCamera.IsValid())
+	{
+		return;
+	}
+	EquippedNoteMesh->AttachToComponent(CachedCamera.Get(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+	EquippedNoteMesh->SetRelativeLocationAndRotation(NoteStowedRelLoc, NoteStowedRelRot);
+	EquippedNoteMesh->SetRelativeScale3D(NoteEquippedScale);
+	EquippedNoteMesh->SetVisibility(false);
+	EquippedNoteMesh->SetHiddenInGame(true);
+	bNoteMeshRaised = false;
+}
+
+bool ABackroomsPlayerCharacter::CanOpenEscapeNote() const
+{
+	if (!bHasEscapeNote || bIsInStartMenu || bIsPaused || bIsDyingOrRespawning || bIsDefeated || bHasEscaped)
+	{
+		return false;
+	}
+	if (UKeypadWidget::GetActiveKeypad(this) != nullptr)
+	{
+		return false;
+	}
+	TArray<UUserWidget*> HintWidgets;
+	UWidgetBlueprintLibrary::GetAllWidgetsOfClass(GetWorld(), HintWidgets, UHintInspectWidget::StaticClass(), false);
+	for (UUserWidget* Widget : HintWidgets)
+	{
+		if (const UHintInspectWidget* HintInspect = Cast<UHintInspectWidget>(Widget))
+		{
+			if (!HintInspect->IsEscapeNoteMode())
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void ABackroomsPlayerCharacter::PickupEscapeNote(UStaticMesh* NoteStaticMesh)
+{
+	bHasEscapeNote = true;
+	if (EquippedNoteMesh && NoteStaticMesh)
+	{
+		EquippedNoteMesh->SetStaticMesh(NoteStaticMesh);
+		AttachEquippedNoteToCamera();
+	}
+	OpenEscapeNoteInspect();
+}
+
+void ABackroomsPlayerCharacter::ToggleEscapeNote()
+{
+	if (!bHasEscapeNote)
+	{
+		return;
+	}
+	if (bIsInspectingEscapeNote)
+	{
+		CloseEscapeNoteInspect(false);
+		return;
+	}
+	if (CanOpenEscapeNote())
+	{
+		OpenEscapeNoteInspect();
+	}
+}
+
+void ABackroomsPlayerCharacter::OpenEscapeNoteInspect()
+{
+	if (!CanOpenEscapeNote())
+	{
+		return;
+	}
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+
+	bIsInspectingEscapeNote = true;
+	if (EquippedNoteMesh && (!CarryComponent || !CarryComponent->IsCarrying()))
+	{
+		StartNoteMeshAnimation(true);
+	}
+
+	if (!EscapeNoteWidgetInstance)
+	{
+		EscapeNoteWidgetInstance = CreateWidget<UHintInspectWidget>(PC, UHintInspectWidget::StaticClass());
+		if (EscapeNoteWidgetInstance)
+		{
+			EscapeNoteWidgetInstance->ShowEscapeNoteMode();
+			EscapeNoteWidgetInstance->AddToViewport(15);
+		}
+	}
+}
+
+void ABackroomsPlayerCharacter::CloseEscapeNoteInspect(bool bInstantStow)
+{
+	const bool bWasInspecting = bIsInspectingEscapeNote || (EscapeNoteWidgetInstance != nullptr);
+	bIsInspectingEscapeNote = false;
+
+	if (EscapeNoteWidgetInstance)
+	{
+		UHintInspectWidget* ToClose = EscapeNoteWidgetInstance.Get();
+		EscapeNoteWidgetInstance = nullptr;
+		ToClose->CloseInspect();
+	}
+
+	if (bInstantStow)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(NoteAnimTimerHandle);
+		}
+		bNoteMeshRaised = false;
+		if (EquippedNoteMesh)
+		{
+			EquippedNoteMesh->SetRelativeLocationAndRotation(NoteStowedRelLoc, NoteStowedRelRot);
+			EquippedNoteMesh->SetVisibility(false);
+			EquippedNoteMesh->SetHiddenInGame(true);
+		}
+	}
+	else if (bNoteMeshRaised)
+	{
+		StartNoteMeshAnimation(false);
+	}
+
+	if (bWasInspecting && !bInstantStow && !bNoteHintToastShown &&
+		!bIsPaused && !bIsDyingOrRespawning && !bIsDefeated && !bHasEscaped && !bIsInStartMenu)
+	{
+		bNoteHintToastShown = true;
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->ShowToastMessage(FText::FromString(TEXT("PRESS [N] TO READ NOTE")), 3.5f);
+		}
+	}
+}
+
+void ABackroomsPlayerCharacter::NotifyEscapeNoteOverlayClosed()
+{
+	if (!bIsInspectingEscapeNote)
+	{
+		return;
+	}
+	EscapeNoteWidgetInstance = nullptr;
+	CloseEscapeNoteInspect(false);
+}
+
+void ABackroomsPlayerCharacter::StartNoteMeshAnimation(bool bRaise)
+{
+	bNoteMeshRaised = bRaise;
+	if (!EquippedNoteMesh)
+	{
+		return;
+	}
+	if (bRaise)
+	{
+		EquippedNoteMesh->SetVisibility(true);
+		EquippedNoteMesh->SetHiddenInGame(false);
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (!World->GetTimerManager().IsTimerActive(NoteAnimTimerHandle))
+		{
+			World->GetTimerManager().SetTimer(
+				NoteAnimTimerHandle, this, &ABackroomsPlayerCharacter::StepEscapeNoteAnimation, 0.016f, true);
+		}
+	}
+}
+
+void ABackroomsPlayerCharacter::StepEscapeNoteAnimation()
+{
+	if (!EquippedNoteMesh)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(NoteAnimTimerHandle);
+		}
+		return;
+	}
+
+	constexpr float StepDelta = 0.016f;
+	const FVector GoalLoc = bNoteMeshRaised ? NoteRaisedRelLoc : NoteStowedRelLoc;
+	const FRotator GoalRot = bNoteMeshRaised ? NoteRaisedRelRot : NoteStowedRelRot;
+	const FVector NextLoc = FMath::VInterpTo(EquippedNoteMesh->GetRelativeLocation(), GoalLoc, StepDelta, NoteInterpSpeed);
+	const FRotator NextRot = FMath::RInterpTo(EquippedNoteMesh->GetRelativeRotation(), GoalRot, StepDelta, NoteInterpSpeed);
+	EquippedNoteMesh->SetRelativeLocationAndRotation(NextLoc, NextRot);
+
+	if (NextLoc.Equals(GoalLoc, 0.25f) && NextRot.Equals(GoalRot, 0.5f))
+	{
+		EquippedNoteMesh->SetRelativeLocationAndRotation(GoalLoc, GoalRot);
+		if (!bNoteMeshRaised)
+		{
+			EquippedNoteMesh->SetVisibility(false);
+			EquippedNoteMesh->SetHiddenInGame(true);
+		}
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(NoteAnimTimerHandle);
+		}
 	}
 }
 
@@ -3117,6 +3418,9 @@ void ABackroomsPlayerCharacter::PreparePreGameplayFreeze()
 	}
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
+		// Reset counters before locking so calling PreparePreGameplayFreeze during MoviePlayer AND OpenStartMenu never stacks ignore count > 1.
+		PC->ResetIgnoreMoveInput();
+		PC->ResetIgnoreLookInput();
 		PC->SetIgnoreMoveInput(true);
 		PC->SetIgnoreLookInput(true);
 	}
@@ -3265,8 +3569,13 @@ void ABackroomsPlayerCharacter::BeginGameplayRun()
 {
 	bIsInStartMenu = false;
 	bHasEscaped = false;
+	bIsPaused = false;
+	bIsDyingOrRespawning = false;
+	bIsDefeated = false;
+
 	if (UWorld* World = GetWorld())
 	{
+		UGameplayStatics::SetGamePaused(World, false);
 		FTimerManager& TM = World->GetTimerManager();
 		TM.SetTimer(InteractionTraceTimerHandle, this, &ABackroomsPlayerCharacter::UpdateInteractionTrace, InteractionTraceInterval, true);
 		TM.SetTimer(StaminaTimerHandle, this, &ABackroomsPlayerCharacter::UpdateStaminaAndMovement, StaminaUpdateInterval, true);
@@ -3276,14 +3585,33 @@ void ABackroomsPlayerCharacter::BeginGameplayRun()
 		TM.SetTimer(HeartbeatTimerHandle, this, &ABackroomsPlayerCharacter::StepDynamicHeartbeat, 0.25f, false);
 	}
 
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->PrimaryComponentTick.bCanEverTick = true;
+		MoveComp->SetComponentTickEnabled(true);
+		MoveComp->SetMovementMode(MOVE_Walking);
+		RefreshMovementSpeed();
+	}
+
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
-		PC->SetIgnoreMoveInput(false);
-		PC->SetIgnoreLookInput(false);
+		if (PC->GetPawn() != this)
+		{
+			PC->Possess(this);
+		}
+		PC->SetViewTarget(this);
+		PC->ResetIgnoreMoveInput();
+		PC->ResetIgnoreLookInput();
 		EnableInput(PC);
-		FInputModeGameOnly Mode;
-		PC->SetInputMode(Mode);
+		EnsureInputMappingContextActive();
 		PC->bShowMouseCursor = false;
+		FInputModeGameOnly Mode;
+		Mode.SetConsumeCaptureMouseDown(false);
+		PC->SetInputMode(Mode);
+	}
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().SetAllUserFocusToGameViewport();
 	}
 
 	if (HUDWidgetInstance)
@@ -3313,6 +3641,7 @@ void ABackroomsPlayerCharacter::HandlePlayerEscaped()
 		return;
 	}
 	bHasEscaped = true;
+	CloseEscapeNoteInspect(true);
 	StopSprint();
 	bSprintHeld = false;
 	StopFearCameraShake();
@@ -3335,6 +3664,7 @@ void ABackroomsPlayerCharacter::HandlePlayerEscaped()
 		TM.ClearTimer(BlackoutGlitchTimerHandle);
 		TM.ClearTimer(CrouchCamTimerHandle);
 		TM.ClearTimer(UncrouchRetryTimerHandle);
+		TM.ClearTimer(NoteAnimTimerHandle);
 	}
 
 	// Silence chase/heartbeat ducking cleanly and stop enemy + director.
@@ -3529,6 +3859,403 @@ void ABackroomsPlayerCharacter::Backrooms_CaptureMenuShots()
 	{
 		UKismetSystemLibrary::QuitGame(this, Cast<APlayerController>(GetController()), EQuitPreference::Quit, false);
 	}), 5.2f, false);
+#endif
+}
+
+void ABackroomsPlayerCharacter::Backrooms_CaptureItchShots()
+{
+#if !UE_BUILD_SHIPPING
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const FString ShotDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Screenshots/ItchShowcase"));
+	IFileManager::Get().MakeDirectory(*ShotDir, true);
+
+	FTimerManager& TM = World->GetTimerManager();
+	for (FTimerHandle& Handle : MenuShotTimerHandles)
+	{
+		TM.ClearTimer(Handle);
+	}
+	for (FTimerHandle& Handle : ItchShotTimerHandles)
+	{
+		TM.ClearTimer(Handle);
+	}
+
+	auto CaptureAt = [this, &TM](int32 Slot, float Delay, const FString& Path)
+	{
+		TM.SetTimer(ItchShotTimerHandles[Slot], FTimerDelegate::CreateWeakLambda(this, [Path]()
+		{
+			FScreenshotRequest::RequestScreenshot(Path, true, false);
+		}), Delay, false);
+	};
+
+	auto ScheduleStep = [this, &TM](int32 Slot, float Delay, TFunction<void()> Fn)
+	{
+		TM.SetTimer(ItchShotTimerHandles[Slot], FTimerDelegate::CreateWeakLambda(this, MoveTemp(Fn)), Delay, false);
+	};
+
+	auto PlaceCameraLookingAt = [this](const FVector& DesiredEyePos, const FVector& LookTarget)
+	{
+		const float EyeOffsetZ = CachedCamera.IsValid() ? CachedCamera->GetRelativeLocation().Z : 60.0f;
+		const FVector ActorPos(DesiredEyePos.X, DesiredEyePos.Y, DesiredEyePos.Z - EyeOffsetZ);
+		SetActorLocation(ActorPos, false, nullptr, ETeleportType::TeleportPhysics);
+		const FRotator LookRot = (LookTarget - DesiredEyePos).Rotation();
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->SetViewTarget(this);
+			PC->SetControlRotation(LookRot);
+		}
+	};
+
+	auto FindClearEyePos = [this, World](const FVector& TargetCenter, const FVector& PreferredDir, float MinDist, float MaxDist, float EyeZ, const AActor* IgnoreA) -> FVector
+	{
+		const FVector BaseDir = FVector(PreferredDir.X, PreferredDir.Y, 0.0f).GetSafeNormal();
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ItchShotLOS), false, this);
+		if (IgnoreA)
+		{
+			Params.AddIgnoredActor(IgnoreA);
+		}
+		// Sample rings prioritizing preferred facing direction first.
+		const float AnglesDeg[] = { 0, 20, -20, 40, -40, 65, -65, 90, -90, 120, -120, 150, -150, 180 };
+		const float Dists[] = { MaxDist, (MinDist + MaxDist) * 0.5f, MinDist };
+		for (float Dist : Dists)
+		{
+			for (float Deg : AnglesDeg)
+			{
+				const FVector Dir = BaseDir.RotateAngleAxis(Deg, FVector::UpVector);
+				const FVector CandEye(TargetCenter.X + Dir.X * Dist, TargetCenter.Y + Dir.Y * Dist, EyeZ);
+				FHitResult Hit;
+				const bool bBlocked = World->LineTraceSingleByChannel(Hit, CandEye, TargetCenter, ECC_Visibility, Params);
+				if (!bBlocked)
+				{
+					// Also make sure camera is not jammed right behind a wall.
+					FHitResult BackHit;
+					if (!World->LineTraceSingleByChannel(BackHit, CandEye, CandEye + Dir * 30.0f, ECC_Visibility, Params))
+					{
+						return CandEye;
+					}
+				}
+			}
+		}
+		return FVector(TargetCenter.X + BaseDir.X * MinDist, TargetCenter.Y + BaseDir.Y * MinDist, EyeZ);
+	};
+
+	TSharedPtr<TWeakObjectPtr<UKeypadWidget>> ActiveShotKeypad = MakeShared<TWeakObjectPtr<UKeypadWidget>>();
+
+	// 1. Start Menu (TAPE 01 / BACKROOMS)
+	if (!StartMenuWidgetInstance)
+	{
+		OpenStartMenu(false);
+	}
+	CaptureAt(0, 0.9f, ShotDir / TEXT("01_StartMenu.png"));
+
+	// 2. Fallen Survivor Note on carpet near PlayerStart_2 (live camcorder HUD + prompt)
+	ScheduleStep(1, 1.5f, [this, PlaceCameraLookingAt]()
+	{
+		if (StartMenuWidgetInstance)
+		{
+			StartMenuWidgetInstance->RemoveFromParent();
+			StartMenuWidgetInstance = nullptr;
+		}
+		if (ActiveStartMenuCamera.IsValid())
+		{
+			RemoveCamcorderPPFromCamera(ActiveStartMenuCamera->GetCameraComponent());
+			ActiveStartMenuCamera.Reset();
+		}
+		BeginGameplayRun();
+		if (UWorld* W = GetWorld())
+		{
+			W->GetTimerManager().ClearTimer(InteractionTraceTimerHandle);
+			W->GetTimerManager().ClearTimer(EventCountdownTimerHandle);
+			W->GetTimerManager().ClearTimer(AmbientGlitchTimerHandle);
+			W->GetTimerManager().ClearTimer(GlitchEffectTimerHandle);
+			W->GetTimerManager().ClearTimer(HeartbeatTimerHandle);
+			W->GetTimerManager().ClearTimer(FearShakeTimerHandle);
+		}
+		if (const ABackroomsGameManager* Mgr = ABackroomsGameManager::Get(this))
+		{
+			if (AHorrorEventDirector* Dir = Cast<AHorrorEventDirector>(Mgr->GetActiveEventDirector()))
+			{
+				Dir->StopDirector();
+			}
+		}
+		SetEnemyMenuFrozen(true);
+		StopFearCameraShake();
+		SetNoSignalState(0.0f);
+		SetBlendableWeight(VHSMID, BaseVHSWeight);
+		SetBlendableWeight(OldTVMID, BaseOldTVWeight);
+		SetGlitchMaterialBlend(0.0f, 0.25f, 0.85f, 0.08f);
+		ApplyBaseCamcorderPP();
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetGameplayHUDVisible(true);
+			HUDWidgetInstance->UpdateHorrorEventCountdown(42.0f, false, FText::GetEmpty());
+			HUDWidgetInstance->SetInteractionPrompt(FText::FromString(TEXT("[E] PICK UP NOTE")));
+		}
+		for (TActorIterator<AEscapeHintNote> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				const FVector NoteLoc = It->GetActorLocation();
+				const FVector EyePos(NoteLoc.X - 210.0f, NoteLoc.Y + 45.0f, NoteLoc.Z + 118.0f);
+				PlaceCameraLookingAt(EyePos, NoteLoc + FVector(35.0f, 0.0f, 18.0f));
+				break;
+			}
+		}
+	});
+	CaptureAt(2, 2.2f, ShotDir / TEXT("02_FallenNote_Spawn.png"));
+
+	// 3. Reading Survivor Note overlay
+	ScheduleStep(3, 2.8f, [this]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetInteractionPrompt(FText::GetEmpty());
+		}
+		for (TActorIterator<AEscapeHintNote> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				PickupEscapeNote(It->EquippedNoteMeshAsset ? It->EquippedNoteMeshAsset.Get() : nullptr);
+				It->SetActorHiddenInGame(true);
+				break;
+			}
+		}
+	});
+	CaptureAt(4, 3.6f, ShotDir / TEXT("03_SurvivorNote_Read.png"));
+
+	// 4. Scratched Wall Hint (gouged drywall passcode)
+	ScheduleStep(5, 4.2f, [this, PlaceCameraLookingAt]()
+	{
+		CloseEscapeNoteInspect(true);
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetGameplayHUDVisible(true);
+			HUDWidgetInstance->UpdateHorrorEventCountdown(39.0f, false, FText::GetEmpty());
+			HUDWidgetInstance->SetInteractionPrompt(FText::FromString(TEXT("[E] Inspect Wall Scratches")));
+		}
+		for (TActorIterator<AHintActor> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It) && !It->HintData.NumericCode.IsEmpty())
+			{
+				const FVector HLoc = It->GetActorLocation();
+				const FVector HFwd = It->GetActorForwardVector().GetSafeNormal2D();
+				const FVector EyePos = HLoc + HFwd * 155.0f + FVector(0.0f, 0.0f, 8.0f);
+				PlaceCameraLookingAt(EyePos, HLoc);
+				break;
+			}
+		}
+	});
+	CaptureAt(6, 4.9f, ShotDir / TEXT("04_WallHint_Scratched.png"));
+
+	// 5. Locked Cage (clear 3/4 view showing barred cage + keypad)
+	ScheduleStep(7, 5.5f, [this, PlaceCameraLookingAt, FindClearEyePos]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetInteractionPrompt(FText::FromString(TEXT("[E] Enter Passcode")));
+			HUDWidgetInstance->UpdateHorrorEventCountdown(35.0f, false, FText::GetEmpty());
+		}
+		ALockedCage* BestCage = nullptr;
+		for (TActorIterator<ALockedCage> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				if (It->CageID == ECageID::Cage3)
+				{
+					BestCage = *It;
+					break;
+				}
+				if (!BestCage)
+				{
+					BestCage = *It;
+				}
+			}
+		}
+		if (BestCage)
+		{
+			const FVector CageCenter = BestCage->GetActorLocation() + FVector(0.0f, 0.0f, 95.0f);
+			const FVector PrefDir = BestCage->KeypadMesh
+				? (BestCage->KeypadMesh->GetComponentLocation() - BestCage->GetActorLocation()).GetSafeNormal2D()
+				: BestCage->GetActorForwardVector().GetSafeNormal2D();
+			const FVector EyePos = FindClearEyePos(CageCenter, PrefDir, 220.0f, 310.0f, BestCage->GetActorLocation().Z + 145.0f, BestCage);
+			PlaceCameraLookingAt(EyePos, CageCenter - FVector(0.0f, 0.0f, 15.0f));
+		}
+	});
+	CaptureAt(8, 6.2f, ShotDir / TEXT("05_LockedCage.png"));
+
+	// 6. LOCK ACCESS VCR Keypad over the locked cage
+	ScheduleStep(9, 6.8f, [this, ActiveShotKeypad]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetInteractionPrompt(FText::GetEmpty());
+			HUDWidgetInstance->SetGameplayHUDVisible(false);
+		}
+		ALockedCage* BestCage = nullptr;
+		for (TActorIterator<ALockedCage> It(GetWorld()); It; ++It)
+		{
+			if (IsValid(*It))
+			{
+				if (It->CageID == ECageID::Cage3) { BestCage = *It; break; }
+				if (!BestCage) { BestCage = *It; }
+			}
+		}
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			if (UKeypadWidget* KP = CreateWidget<UKeypadWidget>(PC, UKeypadWidget::StaticClass()))
+			{
+				KP->AddToViewport(15);
+				if (BestCage)
+				{
+					KP->InitializeForCage(BestCage);
+				}
+				KP->AppendDigit(TEXT("6"));
+				KP->AppendDigit(TEXT("2"));
+				*ActiveShotKeypad = KP;
+			}
+		}
+	});
+	CaptureAt(10, 7.5f, ShotDir / TEXT("06_Keypad_LockAccess.png"));
+
+	// 7. Wall-mounted 2x2 Photo Frame Hub (2/4 pieces placed!)
+	ScheduleStep(11, 8.1f, [this, ActiveShotKeypad, PlaceCameraLookingAt]()
+	{
+		if (ActiveShotKeypad->IsValid())
+		{
+			ActiveShotKeypad->Get()->CloseKeypad();
+			ActiveShotKeypad->Reset();
+		}
+		if (ABackroomsGameManager* Mgr = ABackroomsGameManager::Get(this))
+		{
+			Mgr->RegisterPhotoPiecePlaced(EPhotoPieceID::Piece1);
+			Mgr->RegisterPhotoPiecePlaced(EPhotoPieceID::Piece2);
+			if (APhotoFrameHub* Hub = Cast<APhotoFrameHub>(Mgr->GetRegisteredHubActor()))
+			{
+				Hub->RefreshSlotMaterials();
+				if (Hub->Slot1Mesh) { Hub->Slot1Mesh->SetVisibility(true); Hub->Slot1Mesh->SetHiddenInGame(false); }
+				if (Hub->Slot2Mesh) { Hub->Slot2Mesh->SetVisibility(true); Hub->Slot2Mesh->SetHiddenInGame(false); }
+				if (Hub->Guide1Mesh) { Hub->Guide1Mesh->SetVisibility(false); Hub->Guide1Mesh->SetHiddenInGame(true); }
+				if (Hub->Guide2Mesh) { Hub->Guide2Mesh->SetVisibility(false); Hub->Guide2Mesh->SetHiddenInGame(true); }
+				const FVector Target = Hub->FrameMesh ? Hub->FrameMesh->GetComponentLocation() : (Hub->GetActorLocation() + FVector(0.0f, 0.0f, 115.0f));
+				const FVector HFwd = Hub->GetActorForwardVector().GetSafeNormal2D();
+				const FVector EyePos = Target + HFwd * 225.0f;
+				PlaceCameraLookingAt(EyePos, Target);
+			}
+		}
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetGameplayHUDVisible(true);
+			HUDWidgetInstance->UpdateHorrorEventCountdown(28.0f, false, FText::GetEmpty());
+			HUDWidgetInstance->SetInteractionPrompt(FText::FromString(TEXT("FRAME  2 / 4  -  FIND REMAINING PIECES")));
+		}
+	});
+	CaptureAt(12, 8.8f, ShotDir / TEXT("07_PhotoFrameHub.png"));
+
+	// 8. Backrooms Entity looming down corridor
+	ScheduleStep(13, 9.4f, [this, PlaceCameraLookingAt, FindClearEyePos]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetInteractionPrompt(FText::GetEmpty());
+			HUDWidgetInstance->UpdateHorrorEventCountdown(14.0f, false, FText::GetEmpty());
+		}
+		if (const ABackroomsGameManager* Mgr = ABackroomsGameManager::Get(this))
+		{
+			if (AActor* Enemy = Mgr->GetActiveEnemy())
+			{
+				const FVector EL = Enemy->GetActorLocation();
+				const FVector EFwd = Enemy->GetActorForwardVector().GetSafeNormal2D();
+				const FVector AimPos = EL + FVector(0.0f, 0.0f, 35.0f);
+				const FVector EyePos = FindClearEyePos(AimPos, EFwd, 340.0f, 520.0f, EL.Z + 12.0f, Enemy);
+				PlaceCameraLookingAt(EyePos, AimPos);
+			}
+		}
+	});
+	CaptureAt(14, 10.2f, ShotDir / TEXT("08_EntityEncounter.png"));
+
+	// 9. Locked Exit Door with NEW Red Indicator Light Fixture
+	ScheduleStep(15, 10.8f, [this, PlaceCameraLookingAt]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetInteractionPrompt(FText::GetEmpty());
+			HUDWidgetInstance->UpdateHorrorEventCountdown(21.0f, false, FText::GetEmpty());
+		}
+		if (const ABackroomsGameManager* Mgr = ABackroomsGameManager::Get(this))
+		{
+			if (AExitGate* Gate = Cast<AExitGate>(Mgr->GetRegisteredExitGateActor()))
+			{
+				Gate->UpdateIndicatorLightState(false);
+				const FVector GL = Gate->GetActorLocation();
+				const FVector GFwd = Gate->GetActorForwardVector().GetSafeNormal2D();
+				const FVector EyePos = GL - GFwd * 285.0f + FVector(0.0f, 0.0f, 158.0f);
+				PlaceCameraLookingAt(EyePos, GL + FVector(0.0f, 0.0f, 168.0f));
+			}
+		}
+	});
+	CaptureAt(16, 11.6f, ShotDir / TEXT("09_ExitDoor_RedLight.png"));
+
+	// 10. Win Screen (END OF TAPE / TAPE RECOVERED) with NEW Green Indicator Light above open door
+	ScheduleStep(17, 12.2f, [this, PlaceCameraLookingAt]()
+	{
+		if (HUDWidgetInstance)
+		{
+			HUDWidgetInstance->SetGameplayHUDVisible(false);
+		}
+		if (const ABackroomsGameManager* Mgr = ABackroomsGameManager::Get(this))
+		{
+			if (AExitGate* Gate = Cast<AExitGate>(Mgr->GetRegisteredExitGateActor()))
+			{
+				Gate->OpenGate();
+				const FVector GL = Gate->GetActorLocation();
+				const FVector GFwd = Gate->GetActorForwardVector().GetSafeNormal2D();
+				const FVector EyePos = GL - GFwd * 285.0f + FVector(0.0f, 0.0f, 158.0f);
+				PlaceCameraLookingAt(EyePos, GL + FVector(0.0f, 0.0f, 168.0f));
+			}
+		}
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			WinWidgetInstance = CreateWidget<UBackroomsWinWidget>(PC, UBackroomsWinWidget::StaticClass());
+			if (WinWidgetInstance)
+			{
+				WinWidgetInstance->SetRunStats(314.0f, 4, 4, 2, 3);
+				WinWidgetInstance->AddToViewport(120);
+			}
+		}
+	});
+	CaptureAt(18, 13.4f, ShotDir / TEXT("10_Win_TapeRecovered.png"));
+
+	// 11. Defeat Screen (NO SIGNAL / SIGNAL LOST)
+	ScheduleStep(19, 14.0f, [this]()
+	{
+		if (WinWidgetInstance)
+		{
+			WinWidgetInstance->RemoveFromParent();
+			WinWidgetInstance = nullptr;
+		}
+		SetNoSignalState(1.0f);
+		SetBlendableWeight(VHSMID, 0.90f);
+		SetBlendableWeight(OldTVMID, 0.95f);
+		SetGlitchMaterialBlend(0.32f, 0.65f, 1.35f, 0.16f);
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			DefeatWidgetInstance = CreateWidget<UBackroomsDefeatWidget>(PC, UBackroomsDefeatWidget::StaticClass());
+			if (DefeatWidgetInstance)
+			{
+				DefeatWidgetInstance->SetRunStats(222.0f, 2, 4);
+				DefeatWidgetInstance->AddToViewport(120);
+			}
+		}
+	});
+	CaptureAt(20, 14.8f, ShotDir / TEXT("11_Defeat_SignalLost.png"));
+
+	ScheduleStep(21, 15.6f, [this]()
+	{
+		UKismetSystemLibrary::QuitGame(this, Cast<APlayerController>(GetController()), EQuitPreference::Quit, false);
+	});
 #endif
 }
 

@@ -14,6 +14,7 @@ class UBackroomsStartMenuWidget;
 class UBackroomsWinWidget;
 class UCameraComponent;
 class UCarryComponent;
+class UHintInspectWidget;
 class UInputAction;
 class UInputMappingContext;
 class UMaterialInstanceDynamic;
@@ -22,6 +23,8 @@ class USkeletalMeshComponent;
 class USoundBase;
 class USoundClass;
 class USoundMix;
+class UStaticMesh;
+class UStaticMeshComponent;
 class UAIPerceptionStimuliSourceComponent;
 class UUserWidget;
 
@@ -69,6 +72,48 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Backrooms|Components")
 	TObjectPtr<UCarryComponent> CarryComponent = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Backrooms|EscapeNote")
+	TObjectPtr<UStaticMeshComponent> EquippedNoteMesh = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote")
+	FVector NoteRaisedRelLoc = FVector(42.0f, 0.0f, -1.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote")
+	FRotator NoteRaisedRelRot = FRotator(-90.0f, 0.0f, 0.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote")
+	FVector NoteStowedRelLoc = FVector(34.0f, 18.0f, -46.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote")
+	FRotator NoteStowedRelRot = FRotator(-68.0f, -18.0f, 10.0f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote")
+	FVector NoteEquippedScale = FVector(0.045f, 0.056f, 0.032f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Backrooms|EscapeNote", meta = (ClampMin = "1.0"))
+	float NoteInterpSpeed = 12.0f;
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|EscapeNote")
+	void PickupEscapeNote(UStaticMesh* NoteStaticMesh);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|EscapeNote")
+	void ToggleEscapeNote();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|EscapeNote")
+	void OpenEscapeNoteInspect();
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|EscapeNote")
+	void CloseEscapeNoteInspect(bool bInstantStow = false);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|EscapeNote")
+	void NotifyEscapeNoteOverlayClosed();
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|EscapeNote")
+	bool HasEscapeNote() const { return bHasEscapeNote; }
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|EscapeNote")
+	bool IsInspectingEscapeNote() const { return bIsInspectingEscapeNote; }
 
 	// --- Enhanced Input ---
 
@@ -374,6 +419,9 @@ public:
 	UFUNCTION(Exec, Category = "Backrooms|QA")
 	void Backrooms_CaptureMenuShots();
 
+	UFUNCTION(Exec, Category = "Backrooms|QA")
+	void Backrooms_CaptureItchShots();
+
 	// --- Queries ---
 
 	UFUNCTION(BlueprintPure, Category = "Backrooms|HUD")
@@ -397,9 +445,11 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PawnClientRestart() override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 private:
+	void EnsureInputMappingContextActive();
 	void SetupPerceptionStimuli();
 	void CreateInteractionHUD();
 	void BindGameManagerEvents();
@@ -463,6 +513,10 @@ private:
 	void StartCrouchCameraInterp(float TargetRelZ);
 	void StepCrouchCamera();
 	void RetryPendingUncrouch();
+	void AttachEquippedNoteToCamera();
+	void StartNoteMeshAnimation(bool bRaise);
+	void StepEscapeNoteAnimation();
+	bool CanOpenEscapeNote() const;
 
 	UFUNCTION()
 	void HandleStartMenuPlayRequested();
@@ -521,6 +575,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBackroomsWinWidget> WinWidgetInstance = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UHintInspectWidget> EscapeNoteWidgetInstance = nullptr;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UCameraShakeBase> ActiveFearShake = nullptr;
@@ -590,6 +647,10 @@ private:
 	bool bHasEscaped = false;
 	bool bHoldCrouchActive = false;
 	bool bWantsToUncrouch = false;
+	bool bHasEscapeNote = false;
+	bool bIsInspectingEscapeNote = false;
+	bool bNoteHintToastShown = false;
+	bool bNoteMeshRaised = false;
 	float StandingCapsuleHalfHeight = 96.0f;
 	float TargetCrouchCamRelZ = 60.0f;
 	double LastNoiseEmitTime = -10.0;
@@ -627,8 +688,10 @@ private:
 	FTimerHandle IntroWaitTimerHandle;
 	FTimerHandle CrouchCamTimerHandle;
 	FTimerHandle UncrouchRetryTimerHandle;
+	FTimerHandle NoteAnimTimerHandle;
 #if !UE_BUILD_SHIPPING
 	FTimerHandle MenuShotTimerHandles[6];
+	FTimerHandle ItchShotTimerHandles[24];
 #endif
 	int32 NavAuditAttempts = 0;
 };

@@ -1,4 +1,5 @@
 #include "HintActor.h"
+#include "BackroomsPlayerCharacter.h"
 #include "BackroomsUIStyle.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -46,6 +47,17 @@ TSharedRef<SWidget> UHintInspectWidget::RebuildWidget()
 void UHintInspectWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
+	bClosingNotified = false;
+	ApplyModeVisuals();
+
+	if (bEscapeNoteMode)
+	{
+		// Keep player live and vulnerable in real time (no UIOnly lock, no cursor hijack).
+		SetIsFocusable(false);
+		SetVisibility(ESlateVisibility::HitTestInvisible);
+		return;
+	}
+
 	SetIsFocusable(true);
 	if (APlayerController* PC = GetOwningPlayer())
 	{
@@ -58,35 +70,53 @@ void UHintInspectWidget::NativeConstruct()
 
 void UHintInspectWidget::NativeDestruct()
 {
-	RestoreInput();
+	if (bEscapeNoteMode)
+	{
+		if (!bClosingNotified)
+		{
+			bClosingNotified = true;
+			if (ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(GetOwningPlayerPawn()))
+			{
+				Player->NotifyEscapeNoteOverlayClosed();
+			}
+		}
+	}
+	else
+	{
+		RestoreInput();
+	}
 	Super::NativeDestruct();
 }
 
 void UHintInspectWidget::BuildDefaultLayout()
 {
 	UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("HintRoot"));
+	Root->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	WidgetTree->RootWidget = Root;
 
-	UBorder* Backdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintBackdrop"));
-	Backdrop->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
-	if (UCanvasPanelSlot* BgSlot = Root->AddChildToCanvas(Backdrop))
+	BackdropBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintBackdrop"));
+	BackdropBorder->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+	BackdropBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
+	if (UCanvasPanelSlot* BgSlot = Root->AddChildToCanvas(BackdropBorder))
 	{
 		BgSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 		BgSlot->SetOffsets(FMargin(0.0f));
+		BgSlot->SetZOrder(0);
 	}
 
-	UBorder* Paper = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintPaper"));
-	Paper->SetBrushColor(FLinearColor(0.11f, 0.09f, 0.07f, 0.96f));
-	Paper->SetPadding(FMargin(32.0f));
-	if (UCanvasPanelSlot* PSlot = Root->AddChildToCanvas(Paper))
+	PaperCardBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HintPaper"));
+	PaperCardBorder->SetBrushColor(FLinearColor(0.11f, 0.09f, 0.07f, 0.96f));
+	PaperCardBorder->SetPadding(FMargin(32.0f));
+	if (UCanvasPanelSlot* PSlot = Root->AddChildToCanvas(PaperCardBorder))
 	{
 		PSlot->SetAnchors(FAnchors(0.5f, 0.5f));
 		PSlot->SetAlignment(FVector2D(0.5f, 0.5f));
 		PSlot->SetSize(FVector2D(460.0f, 300.0f));
+		PSlot->SetZOrder(1);
 	}
 
 	UVerticalBox* VBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("HintVBox"));
-	Paper->SetContent(VBox);
+	PaperCardBorder->SetContent(VBox);
 
 	HeaderText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("HeaderText"));
 	HeaderText->SetText(FText::FromString(TEXT("WALL SCRATCHING")));
@@ -142,10 +172,96 @@ void UHintInspectWidget::BuildDefaultLayout()
 		BS->SetPadding(FMargin(0.0f, 16.0f, 0.0f, 0.0f));
 		BS->SetHorizontalAlignment(HAlign_Center);
 	}
+
+	// Borderless 1990s VCR Survivor Note overlay (zero modal box, zero blur, pure ASCII).
+	const FLinearColor PhosphorWhite(0.941f, 0.933f, 0.902f, 1.0f); // #F0EEE6
+	const FLinearColor DropShadowColor(0.0f, 0.0f, 0.0f, 0.92f);
+
+	EscapeNoteContainer = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("EscapeNoteContainer"));
+	EscapeNoteContainer->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* ESlot = Root->AddChildToCanvas(EscapeNoteContainer))
+	{
+		ESlot->SetAnchors(FAnchors(0.5f, 0.5f));
+		ESlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		ESlot->SetAutoSize(true);
+		ESlot->SetZOrder(2);
+	}
+
+	EscapeTitleText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("EscapeTitleText"));
+	EscapeTitleText->SetText(FText::FromString(TEXT("SURVIVOR NOTE")));
+	EscapeTitleText->SetFont(BackroomsUIStyle::MakeVCRFont(30, 80));
+	EscapeTitleText->SetColorAndOpacity(FSlateColor(PhosphorWhite));
+	EscapeTitleText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	EscapeTitleText->SetShadowColorAndOpacity(DropShadowColor);
+	EscapeTitleText->SetJustification(ETextJustify::Center);
+	if (UVerticalBoxSlot* TS = EscapeNoteContainer->AddChildToVerticalBox(EscapeTitleText))
+	{
+		TS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 26.0f));
+		TS->SetHorizontalAlignment(HAlign_Center);
+	}
+
+	EscapeBodyText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("EscapeBodyText"));
+	EscapeBodyText->SetText(FText::FromString(TEXT(
+		"- FIND THE 4 KEYPAD CODES ON THE WALLS\n"
+		"- UNLOCK THE 4 CAGES TO RECOVER THE TORN PHOTO PIECES\n"
+		"- PLACE ALL 4 PIECES INTO THE PHOTO FRAME\n"
+		"- WHEN THE RED LIGHT ABOVE THE EXIT TURNS GREEN, ESCAPE\n"
+		"- STAY OUT OF ITS SIGHT - CROUCH [C / CTRL] TO STAY QUIET"
+	)));
+	EscapeBodyText->SetFont(BackroomsUIStyle::MakeVCRFont(20, 35));
+	EscapeBodyText->SetColorAndOpacity(FSlateColor(PhosphorWhite));
+	EscapeBodyText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	EscapeBodyText->SetShadowColorAndOpacity(DropShadowColor);
+	EscapeBodyText->SetLineHeightPercentage(1.55f);
+	EscapeBodyText->SetJustification(ETextJustify::Left);
+	if (UVerticalBoxSlot* BodyS = EscapeNoteContainer->AddChildToVerticalBox(EscapeBodyText))
+	{
+		BodyS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 34.0f));
+		BodyS->SetHorizontalAlignment(HAlign_Center);
+	}
+
+	EscapeFooterText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("EscapeFooterText"));
+	EscapeFooterText->SetText(FText::FromString(TEXT("[ESC / N] CLOSE")));
+	EscapeFooterText->SetFont(BackroomsUIStyle::MakeVCRFont(18, 60));
+	EscapeFooterText->SetColorAndOpacity(FSlateColor(FLinearColor(0.941f, 0.933f, 0.902f, 0.88f)));
+	EscapeFooterText->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	EscapeFooterText->SetShadowColorAndOpacity(DropShadowColor);
+	EscapeFooterText->SetJustification(ETextJustify::Center);
+	if (UVerticalBoxSlot* FS = EscapeNoteContainer->AddChildToVerticalBox(EscapeFooterText))
+	{
+		FS->SetHorizontalAlignment(HAlign_Center);
+	}
+}
+
+void UHintInspectWidget::ApplyModeVisuals()
+{
+	if (BackdropBorder)
+	{
+		BackdropBorder->SetBrushColor(bEscapeNoteMode
+			? FLinearColor(0.0f, 0.0f, 0.0f, 0.35f)
+			: FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
+	}
+	if (PaperCardBorder)
+	{
+		PaperCardBorder->SetVisibility(bEscapeNoteMode ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+	}
+	if (EscapeNoteContainer)
+	{
+		EscapeNoteContainer->SetVisibility(bEscapeNoteMode ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UHintInspectWidget::ShowEscapeNoteMode()
+{
+	bEscapeNoteMode = true;
+	ApplyModeVisuals();
+	SetIsFocusable(false);
 }
 
 void UHintInspectWidget::SetHintData(const FHintData& InData)
 {
+	bEscapeNoteMode = false;
+	ApplyModeVisuals();
 	const FString Letter = AHintActor::GetPrefixLetterForCage(InData.TargetCageID);
 	if (HeaderText)
 	{
@@ -164,6 +280,19 @@ void UHintInspectWidget::SetHintData(const FHintData& InData)
 
 void UHintInspectWidget::CloseInspect()
 {
+	if (bEscapeNoteMode)
+	{
+		if (!bClosingNotified)
+		{
+			bClosingNotified = true;
+			if (ABackroomsPlayerCharacter* Player = Cast<ABackroomsPlayerCharacter>(GetOwningPlayerPawn()))
+			{
+				Player->NotifyEscapeNoteOverlayClosed();
+			}
+		}
+		RemoveFromParent();
+		return;
+	}
 	RestoreInput();
 	RemoveFromParent();
 }
@@ -181,7 +310,7 @@ void UHintInspectWidget::RestoreInput()
 FReply UHintInspectWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
 	const FKey Key = InKeyEvent.GetKey();
-	if (Key == EKeys::Escape || Key == EKeys::E)
+	if (Key == EKeys::Escape || Key == EKeys::E || (bEscapeNoteMode && Key == EKeys::N))
 	{
 		CloseInspect();
 		return FReply::Handled();

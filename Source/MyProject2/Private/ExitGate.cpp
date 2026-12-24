@@ -8,6 +8,8 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -39,14 +41,42 @@ AExitGate::AExitGate()
 	WinTriggerVolume->SetCollisionProfileName(TEXT("Trigger"));
 	WinTriggerVolume->SetGenerateOverlapEvents(true);
 
+	// Legacy point light retained disabled so existing Blueprint serialization remains intact without double lighting.
 	IndicatorLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("IndicatorLight"));
 	IndicatorLight->SetupAttachment(Root);
 	IndicatorLight->SetCastShadows(false);
-	IndicatorLight->SetIntensity(1200.0f);
-	IndicatorLight->SetAttenuationRadius(420.0f);
-	IndicatorLight->SetLightColor(FLinearColor(1.0f, 0.12f, 0.10f));
-	// -X is the player approach side so the red->green unlock light is visible before opening.
+	IndicatorLight->SetIntensity(0.0f);
+	IndicatorLight->SetVisibility(false);
+	IndicatorLight->SetHiddenInGame(true);
+	IndicatorLight->SetAttenuationRadius(100.0f);
+	IndicatorLight->SetLightColor(FLinearColor(1.0f, 0.06f, 0.04f));
 	IndicatorLight->SetRelativeLocation(FVector(-45.0f, 0.0f, 262.59f));
+
+	IndicatorLightMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IndicatorLightMesh"));
+	IndicatorLightMesh->SetupAttachment(Root);
+	IndicatorLightMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	IndicatorLightMesh->SetCollisionResponseToAllChannels(ECR_Ignore);
+	IndicatorLightMesh->SetGenerateOverlapEvents(false);
+	IndicatorLightMesh->SetCastShadow(false);
+	// Default transform calibrated later in BP_ExitGate / Backrooms placement to account for mesh pivot offset.
+	IndicatorLightMesh->SetRelativeLocation(FVector(-7.0f, 0.0f, 260.0f));
+	IndicatorLightMesh->SetRelativeRotation(FRotator(-90.0f, 0.0f, 0.0f));
+	IndicatorLightMesh->SetRelativeScale3D(FVector(2.0f, 2.0f, 2.0f));
+
+	IndicatorPointLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("IndicatorPointLight"));
+	IndicatorPointLight->SetupAttachment(Root);
+	IndicatorPointLight->SetCastShadows(false);
+	IndicatorPointLight->SetIntensity(LockedPointLightIntensity);
+	IndicatorPointLight->SetAttenuationRadius(420.0f);
+	IndicatorPointLight->SetLightColor(LockedLightColor);
+	// Slightly in front of the glass dome on the -X approach side for a grounded doorframe wash.
+	IndicatorPointLight->SetRelativeLocation(FVector(-26.0f, 0.0f, 260.0f));
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> DefaultLightFixture(TEXT("/Game/Assets/Props/ExitIndicatorLight/outdor_ceiling_light.outdor_ceiling_light"));
+	if (DefaultLightFixture.Succeeded())
+	{
+		IndicatorLightMesh->SetStaticMesh(DefaultLightFixture.Object);
+	}
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> DefaultCube(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (DefaultCube.Succeeded())
@@ -70,6 +100,62 @@ void AExitGate::BeginPlay()
 	{
 		WinTriggerVolume->OnComponentBeginOverlap.RemoveAll(this);
 		WinTriggerVolume->OnComponentBeginOverlap.AddDynamic(this, &AExitGate::HandleWinTriggerOverlap);
+	}
+
+	// Cache dynamic lens MID (prefer configured slot, fallback to scanning for M_ExitIndicatorLens / LightColor param).
+	IndicatorLightMID = nullptr;
+	if (IndicatorLightMesh)
+	{
+		const int32 NumMats = IndicatorLightMesh->GetNumMaterials();
+		int32 ResolvedSlot = INDEX_NONE;
+		if (IndicatorLensMaterialSlot >= 0 && IndicatorLensMaterialSlot < NumMats)
+		{
+			if (UMaterialInterface* Candidate = IndicatorLightMesh->GetMaterial(IndicatorLensMaterialSlot))
+			{
+				FLinearColor DummyColor;
+				if (Candidate->GetName().Contains(TEXT("ExitIndicatorLens")) ||
+					Candidate->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LightColor")), DummyColor))
+				{
+					ResolvedSlot = IndicatorLensMaterialSlot;
+				}
+			}
+		}
+		if (ResolvedSlot == INDEX_NONE)
+		{
+			for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+			{
+				if (UMaterialInterface* Candidate = IndicatorLightMesh->GetMaterial(SlotIdx))
+				{
+					FLinearColor DummyColor;
+					if (Candidate->GetName().Contains(TEXT("ExitIndicatorLens")) ||
+						Candidate->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LightColor")), DummyColor))
+					{
+						ResolvedSlot = SlotIdx;
+						break;
+					}
+				}
+			}
+		}
+		if (ResolvedSlot != INDEX_NONE)
+		{
+			if (UMaterialInterface* LensBaseMat = IndicatorLightMesh->GetMaterial(ResolvedSlot))
+			{
+				IndicatorLightMID = UMaterialInstanceDynamic::Create(LensBaseMat, this);
+				if (IndicatorLightMID)
+				{
+					IndicatorLightMesh->SetMaterial(ResolvedSlot, IndicatorLightMID);
+				}
+			}
+		}
+	}
+
+	// Default to Industrial Red (locked) on every run / restart.
+	UpdateIndicatorLightState(false);
+
+	if (IndicatorLight)
+	{
+		IndicatorLight->SetIntensity(0.0f);
+		IndicatorLight->SetVisibility(false);
 	}
 
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
@@ -106,6 +192,26 @@ void AExitGate::HandleExitGateOpened()
 	OpenGate();
 }
 
+void AExitGate::UpdateIndicatorLightState(bool bUnlocked)
+{
+	const FLinearColor TargetColor = bUnlocked ? UnlockedLightColor : LockedLightColor;
+	const float TargetEmissive = bUnlocked ? UnlockedEmissiveStrength : LockedEmissiveStrength;
+	const float TargetPointIntensity = bUnlocked ? UnlockedPointLightIntensity : LockedPointLightIntensity;
+
+	if (IndicatorLightMID)
+	{
+		IndicatorLightMID->SetVectorParameterValue(TEXT("LightColor"), TargetColor);
+		IndicatorLightMID->SetScalarParameterValue(TEXT("EmissiveStrength"), TargetEmissive);
+	}
+
+	if (IndicatorPointLight)
+	{
+		IndicatorPointLight->SetLightColor(TargetColor);
+		IndicatorPointLight->SetIntensity(TargetPointIntensity);
+		IndicatorPointLight->SetVisibility(true);
+	}
+}
+
 void AExitGate::OpenGate()
 {
 	if (bIsOpen)
@@ -114,10 +220,7 @@ void AExitGate::OpenGate()
 	}
 	bIsOpen = true;
 
-	if (IndicatorLight)
-	{
-		IndicatorLight->SetLightColor(FLinearColor(0.2f, 1.0f, 0.35f));
-	}
+	UpdateIndicatorLightState(true);
 
 	if (GateOpenSound)
 	{
@@ -189,6 +292,62 @@ void AExitGate::HandleWinTriggerOverlap(UPrimitiveComponent* /*OverlappedComp*/,
 	}
 
 	bWinTriggered = true;
+
+	// Cache dynamic lens MID (prefer configured slot, fallback to scanning for M_ExitIndicatorLens / LightColor param).
+	IndicatorLightMID = nullptr;
+	if (IndicatorLightMesh)
+	{
+		const int32 NumMats = IndicatorLightMesh->GetNumMaterials();
+		int32 ResolvedSlot = INDEX_NONE;
+		if (IndicatorLensMaterialSlot >= 0 && IndicatorLensMaterialSlot < NumMats)
+		{
+			if (UMaterialInterface* Candidate = IndicatorLightMesh->GetMaterial(IndicatorLensMaterialSlot))
+			{
+				FLinearColor DummyColor;
+				if (Candidate->GetName().Contains(TEXT("ExitIndicatorLens")) ||
+					Candidate->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LightColor")), DummyColor))
+				{
+					ResolvedSlot = IndicatorLensMaterialSlot;
+				}
+			}
+		}
+		if (ResolvedSlot == INDEX_NONE)
+		{
+			for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+			{
+				if (UMaterialInterface* Candidate = IndicatorLightMesh->GetMaterial(SlotIdx))
+				{
+					FLinearColor DummyColor;
+					if (Candidate->GetName().Contains(TEXT("ExitIndicatorLens")) ||
+						Candidate->GetVectorParameterValue(FMaterialParameterInfo(TEXT("LightColor")), DummyColor))
+					{
+						ResolvedSlot = SlotIdx;
+						break;
+					}
+				}
+			}
+		}
+		if (ResolvedSlot != INDEX_NONE)
+		{
+			if (UMaterialInterface* LensBaseMat = IndicatorLightMesh->GetMaterial(ResolvedSlot))
+			{
+				IndicatorLightMID = UMaterialInstanceDynamic::Create(LensBaseMat, this);
+				if (IndicatorLightMID)
+				{
+					IndicatorLightMesh->SetMaterial(ResolvedSlot, IndicatorLightMID);
+				}
+			}
+		}
+	}
+
+	// Default to Industrial Red (locked) on every run / restart.
+	UpdateIndicatorLightState(false);
+
+	if (IndicatorLight)
+	{
+		IndicatorLight->SetIntensity(0.0f);
+		IndicatorLight->SetVisibility(false);
+	}
 
 	if (ABackroomsGameManager* Manager = ABackroomsGameManager::Get(this))
 	{

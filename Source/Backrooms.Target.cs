@@ -1,9 +1,9 @@
 using UnrealBuildTool;
 using System.Collections.Generic;
 
-public class MyProject2Target : TargetRules
+public class BackroomsTarget : TargetRules
 {
-	public MyProject2Target(TargetInfo Target) : base(Target)
+	public BackroomsTarget(TargetInfo Target) : base(Target)
 	{
 		Type = TargetType.Game;
 		DefaultBuildSettings = BuildSettingsVersion.V5;

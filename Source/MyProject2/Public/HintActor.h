@@ -7,12 +7,14 @@
 #include "InteractableInterface.h"
 #include "HintActor.generated.h"
 
+class UBorder;
 class UBoxComponent;
 class UMaterialInterface;
 class UStaticMeshComponent;
 class UTextBlock;
 class UTextRenderComponent;
 class UTexture2D;
+class UVerticalBox;
 
 // Lightweight close-up inspect modal built programmatically in C++.
 UCLASS(Blueprintable, BlueprintType)
@@ -23,6 +25,12 @@ class MYPROJECT2_API UHintInspectWidget : public UUserWidget
 public:
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Hint")
 	void SetHintData(const FHintData& InData);
+
+	UFUNCTION(BlueprintCallable, Category = "Backrooms|Hint")
+	void ShowEscapeNoteMode();
+
+	UFUNCTION(BlueprintPure, Category = "Backrooms|Hint")
+	bool IsEscapeNoteMode() const { return bEscapeNoteMode; }
 
 	UFUNCTION(BlueprintCallable, Category = "Backrooms|Hint")
 	void CloseInspect();
@@ -46,6 +54,28 @@ protected:
 private:
 	void BuildDefaultLayout();
 	void RestoreInput();
+	void ApplyModeVisuals();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> BackdropBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> PaperCardBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UVerticalBox> EscapeNoteContainer = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> EscapeTitleText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> EscapeBodyText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> EscapeFooterText = nullptr;
+
+	bool bEscapeNoteMode = false;
+	bool bClosingNotified = false;
 };
 
 UCLASS(Blueprintable, BlueprintType)
